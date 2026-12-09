@@ -296,8 +296,13 @@ python3 -m http.server 8000</pre>
     if (window.MoonView) {
       window.MoonView.setPhotos(photos.filter((p) => p.objectId === 'LUA' && !p.isDetail));
     }
+    if (window.SunView) {
+      window.SunView.setPhotos(photos.filter((p) => p.objectId === 'SOL' && !p.isDetail));
+    }
     renderSidebarStats();
   }
+
+  const SUN_ROUTE = /^#\/sol\/(\d+)$/;
 
   function route() {
     const hash = location.hash || '#/';
@@ -312,6 +317,9 @@ python3 -m http.server 8000</pre>
     if (hash === '#/moon' || hash === '#/object/LUA') { if (hash !== '#/moon') history.replaceState(null, '', '#/moon'); renderMoonView(); return; }
     const mn = hash.match(/^#\/lua\/(\d+)$/);
     if (mn) { renderMoonPhoto(Number(mn[1])); return; }
+    if (hash === '#/sun' || hash === '#/object/SOL') { if (hash !== '#/sun') history.replaceState(null, '', '#/sun'); renderSunView(); return; }
+    const sn = hash.match(SUN_ROUTE);
+    if (sn) { renderSunPhoto(Number(sn[1])); return; }
     if (hash === '#/skymap') { renderSkymapView(); return; }
     const match = hash.match(/^#\/object\/(.+)$/);
     if (match) {
@@ -391,6 +399,50 @@ python3 -m http.server 8000</pre>
         if (window.Sync) window.Sync.deletePhoto(photo);
         await refreshData();
         location.hash = '#/landscapes';
+      },
+    });
+  }
+
+  function renderSunView() {
+    window.SunView.renderHome(document.getElementById('app-root'), {
+      onOpenPhoto: (id) => { location.hash = '#/sol/' + id; },
+      onAddPhoto: async () => {
+        if (!allObjects.find((o) => o.id === 'SOL')) {
+          await window.Catalog.createCustomObject({ id: 'SOL', commonName: 'Sol', type: 'planeta' });
+          await refreshData();
+        }
+        triggerFilePick('SOL');
+      },
+    });
+  }
+
+  function renderSunPhoto(photoId) {
+    const photo = Object.values(photosByObject).flat().find((p) => p.id === photoId);
+    if (!photo) { location.hash = '#/sun'; return; }
+    window.SunView.renderPhoto(document.getElementById('app-root'), photo, {
+      onUpdate: async (fields, opts) => {
+        await window.DB.updatePhoto(photoId, fields);
+        pushPhotoInBackground(photoId);
+        Object.assign(photo, fields);
+        if (!opts || !opts.silent) { await refreshData(); renderSunPhoto(photoId); }
+      },
+      onEdit: () => {
+        window.UI.openEditPhotoForm({
+          photo,
+          objectsList: allObjects,
+          onSubmit: async (id, fields) => {
+            await window.DB.updatePhoto(id, fields);
+            pushPhotoInBackground(id);
+            await refreshData();
+            route();
+          },
+        });
+      },
+      onDelete: async () => {
+        await window.DB.deletePhoto(photo.id);
+        if (window.Sync) window.Sync.deletePhoto(photo);
+        await refreshData();
+        location.hash = '#/sun';
       },
     });
   }
@@ -686,6 +738,7 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-view-dashboard').addEventListener('click', () => { location.hash = '#/dashboard'; });
     document.getElementById('btn-view-landscapes').addEventListener('click', () => { location.hash = '#/landscapes'; });
     document.getElementById('btn-view-moon').addEventListener('click', () => { location.hash = '#/moon'; });
+    document.getElementById('btn-view-sun').addEventListener('click', () => { location.hash = '#/sun'; });
     document.getElementById('btn-view-skymap').addEventListener('click', () => { location.hash = '#/skymap'; });
 
     document.getElementById('btn-backup').addEventListener('click', handleBackup);
@@ -807,7 +860,7 @@ python3 -m http.server 8000</pre>
         pushPhotoInBackground(photoId);
         await refreshData();
         const savedObj = allObjects.find((o) => o.id === objectId);
-        location.hash = savedObj && savedObj.type === 'paisagem' ? '#/mw/' + photoId : objectId === 'LUA' ? '#/lua/' + photoId : `#/object/${encodeURIComponent(objectId)}`;
+        location.hash = savedObj && savedObj.type === 'paisagem' ? '#/mw/' + photoId : objectId === 'LUA' ? '#/lua/' + photoId : objectId === 'SOL' ? '#/sol/' + photoId : `#/object/${encodeURIComponent(objectId)}`;
         route();
       },
       onCancel: () => {},
