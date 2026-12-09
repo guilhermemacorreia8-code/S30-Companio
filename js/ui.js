@@ -1202,16 +1202,17 @@ window.UI = (function () {
 
   // ---------- Widget de local ativo (sidebar) ----------
 
-  function renderLocationWidget(active) {
+  function renderLocationWidget(active, opts) {
+    const gps = opts && opts.gps;
     return `
       <div class="location-widget">
         <div class="sidebar-section-label">Local de observação</div>
         ${active
           ? `<div class="location-widget__active">
-               <span class="location-widget__name">📍 ${escapeHtml(active.name)}</span>
+               <span class="location-widget__name">${gps ? '🛰' : '📍'} ${escapeHtml(gps ? (active.nearName ? active.nearName + ' (GPS)' : 'Minha posição (GPS)') : active.name)}</span>
                <span class="location-widget__coords">${active.lat.toFixed(2)}° ${active.lon.toFixed(2)}°</span>
              </div>`
-          : `<div class="location-widget__empty">Nenhum local definido</div>`}
+          : `<div class="location-widget__empty">${gps ? (opts.error ? escapeHtml(opts.error) : '🛰 Pegando a posição do aparelho…') : 'Nenhum local definido'}</div>`}
         <button class="btn-secondary" id="btn-manage-locations">Gerenciar locais</button>
       </div>`;
   }
@@ -1221,11 +1222,26 @@ window.UI = (function () {
     return [9, 8, 7, 6, 5, 4, 3, 2, 1].map((b) => `<option value="${b}" ${Number(selected) === b ? 'selected' : ''}>Bortle ${b} — ${L[b]}</option>`).join('');
   }
 
-  function openLocationManager({ locations, activeId, onSetActive, onAdd, onRemove, onUpdate }) {
+  function openLocationManager({ locations, activeId, gps, gpsError, onSetActive, onAdd, onRemove, onUpdate }) {
+    const gpsId = window.Locations.GPS_ID;
     modalRoot().innerHTML = `
       <div class="modal-overlay" id="loc-overlay">
         <div class="modal">
           <h2 class="modal__title">Locais de observação</h2>
+          <p class="hint">O padrão é a posição do aparelho (GPS). Perto de um local salvo (até 10 km), o app usa o nome e o Bortle dele. Ative um local salvo só se quiser planejar outro lugar.</p>
+
+          <div class="loc-list">
+            <div class="loc-row loc-row--gps ${activeId === gpsId ? 'is-active' : ''}">
+              <div class="loc-row__info">
+                <span class="loc-row__name">🛰 Minha posição (GPS)${gps && gps.nearName ? ` · em ${escapeHtml(gps.nearName)}` : ''}</span>
+                <span class="loc-row__coords">${gps ? `${gps.lat.toFixed(4)}°, ${gps.lon.toFixed(4)}°${gps.at ? ` · ${new Date(gps.at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}` : escapeHtml(gpsError || 'ainda sem posição')}</span>
+              </div>
+              <div class="loc-row__actions">
+                <button class="btn-secondary loc-btn-activate" data-loc-id="${gpsId}">${activeId === gpsId ? '✓ Ativo' : 'Usar GPS'}</button>
+                ${gps ? '<button class="btn-secondary" id="loc-btn-usegps" title="Preencher o formulário abaixo com a posição atual">Salvar aqui</button>' : ''}
+              </div>
+            </div>
+          </div>
 
           <div class="loc-list" id="loc-list">
             ${locations.length === 0
@@ -1283,6 +1299,15 @@ window.UI = (function () {
     });
     document.querySelectorAll('.loc-btn-remove').forEach((btn) => {
       btn.addEventListener('click', () => onRemove(btn.dataset.locId));
+    });
+
+    const useGps = document.getElementById('loc-btn-usegps');
+    if (useGps) useGps.addEventListener('click', () => {
+      document.getElementById('loc-field-lat').value = gps.lat.toFixed(5);
+      document.getElementById('loc-field-lon').value = gps.lon.toFixed(5);
+      const nameEl = document.getElementById('loc-field-name');
+      nameEl.focus();
+      nameEl.scrollIntoView({ block: 'center' });
     });
 
     document.getElementById('loc-btn-add').addEventListener('click', () => {

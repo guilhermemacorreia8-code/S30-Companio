@@ -61,12 +61,15 @@ window.PlannerView = (function () {
   }
 
   function currentPlace() {
-    if (state.useGps && state.gps) return { name: 'Minha posição', lat: state.gps.lat, lon: state.gps.lon, gps: true };
+    // padrão: GPS do aparelho (perto de um local salvo, usa o nome e o Bortle dele)
     const active = window.Locations.getActive();
-    if (active) return active;
-    const first = window.Locations.getAll()[0];
-    if (first) window.Locations.setActive(first.id); // tem local salvo mas nenhum ativo: usa o primeiro
-    return first || null;
+    if (active && active.isGps) {
+      // dentro de um local salvo: usa ele inteiro (horizonte, pontos de observação), na posição do GPS
+      const saved = active.nearId ? window.Locations.getAll().find((l) => l.id === active.nearId) : null;
+      if (saved) return Object.assign({}, saved, { lat: active.lat, lon: active.lon, name: saved.name + ' (GPS)' });
+      return Object.assign({}, active, { gps: true, name: 'Minha posição (GPS)' });
+    }
+    return active || null;
   }
 
   /**
@@ -86,7 +89,9 @@ window.PlannerView = (function () {
         ${controlsHtml(null)}
         <div class="panel">
           <div class="panel__title">De onde você vai fotografar?</div>
-          <p class="panel__note">O plano depende da latitude. Cadastre um local (casa, sítio…) ou use a posição do aparelho.</p>
+          <p class="panel__note">${window.Locations.isGpsActive()
+            ? (window.Locations.getGpsError() ? esc(window.Locations.getGpsError()) : '🛰 Pegando a posição do aparelho… (se o navegador perguntar, permita a localização)')
+            : 'O plano depende da latitude. Cadastre um local (casa, sítio…) ou use a posição do aparelho.'}</p>
           <div class="pv-actions">
             <button class="btn-primary" data-pv="gps">📍 Usar minha posição</button>
             <button class="btn-secondary" data-pv="locations">Gerenciar locais</button>
@@ -171,16 +176,16 @@ window.PlannerView = (function () {
         <div class="pv-days">${days.join('')}</div>
         <div class="pv-row">
           <select class="search-input pv-select" data-pv="place">
-            ${locations.map((l) => `<option value="${esc(l.id)}" ${!state.useGps && l.id === activeId ? 'selected' : ''}>📍 ${esc(l.name)}</option>`).join('')}
+            ${locations.map((l) => `<option value="${esc(l.id)}" ${l.id === activeId ? 'selected' : ''}>📍 ${esc(l.name)}</option>`).join('')}
             ${!locations.length ? '<option value="" selected>Nenhum local salvo</option>' : ''}
-            <option value="__gps" ${state.useGps ? 'selected' : ''}>🛰 Minha posição agora (GPS)</option>
+            <option value="__gps" ${activeId === window.Locations.GPS_ID ? 'selected' : ''}>🛰 Minha posição agora (GPS)</option>
           </select>
           <select class="search-input pv-select pv-select--small" data-pv="minalt" title="Altitude mínima">
             ${[20, 25, 30, 40].map((a) => `<option value="${a}" ${state.minAlt === a ? 'selected' : ''}>mín. ${a}°</option>`).join('')}
           </select>
         </div>
         ${place && !place.gps ? viewChipsHtml(place) : ''}
-        ${place && place.gps ? `<div class="pv-gps-note">Posição: ${place.lat.toFixed(3)}°, ${place.lon.toFixed(3)}° <button class="btn-secondary pv-inline" data-pv="savegps">Salvar como local</button></div>` : ''}
+        ${place && place.gps && !place.nearId ? `<div class="pv-gps-note">Posição: ${place.lat.toFixed(3)}°, ${place.lon.toFixed(3)}° <button class="btn-secondary pv-inline" data-pv="savegps">Salvar como local</button></div>` : ''}
       </div>`;
   }
 
@@ -386,7 +391,6 @@ window.PlannerView = (function () {
     if (placeSel) placeSel.addEventListener('change', () => {
       if (placeSel.value === '__gps') { askGps(rerender); return; }
       if (!placeSel.value) return;
-      state.useGps = false;
       window.Locations.setActive(placeSel.value);
       if (ctx.onLocationChanged) ctx.onLocationChanged();
       rerender();
@@ -418,9 +422,10 @@ window.PlannerView = (function () {
       const name = prompt('Nome do local (ex.: Sítio, Casa da praia):');
       if (!name || !name.trim()) return;
       const b = prompt('Qualidade do céu aqui, de 1 (muito escuro) a 9 (centro de cidade grande):', '4');
-      const id = window.Locations.add({ name, lat: state.gps.lat, lon: state.gps.lon, bortle: window.Integration.clampBortle(b) || undefined });
-      window.Locations.setActive(id);
-      state.useGps = false;
+      const here = window.Locations.gpsLocation();
+      if (!here) return;
+      // continua no GPS: como o local salvo fica a menos de 10 km, o GPS passa a usar o nome e o Bortle dele
+      window.Locations.add({ name, lat: here.lat, lon: here.lon, bortle: window.Integration.clampBortle(b) || undefined });
       if (ctx.onLocationChanged) ctx.onLocationChanged();
       rerender();
     });
@@ -449,19 +454,12 @@ window.PlannerView = (function () {
   }
 
   function askGps(rerender) {
-    if (!navigator.geolocation) { alert('Este aparelho não informa a posição.'); return; }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        state.gps = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-        state.useGps = true;
-        rerender();
-      },
-      (err) => {
-        alert(err.code === 1 ? 'Permissão de localização negada. Libere nas configurações do navegador ou cadastre o local à mão.' : 'Não consegui pegar a posição agora.');
-        rerender();
-      },
-      { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 }
-    );
+    window.Locations.setActive(window.Locations.GPS_ID);
+    window.Locations.refreshGps(0).then(() => {
+      const err = window.Locations.getGpsError();
+      if (err && !window.Locations.gpsLocation()) alert(err);
+      rerender();
+    });
   }
 
   return { render };

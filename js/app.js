@@ -20,6 +20,15 @@ window.App = (function () {
       wireLocationButton();
       initAuth();
       route();
+      // local padrão = GPS do aparelho: atualiza a posição ao abrir e ao voltar pro app
+      window.Locations.onGpsChange(() => {
+        renderSidebarStats();
+        if (window.Locations.isGpsActive() && /^#\/(plan|viewpoints|sun|moon|object\/)/.test(location.hash)) route();
+      });
+      if (window.Locations.isGpsActive()) window.Locations.refreshGps(10);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && window.Locations.isGpsActive()) window.Locations.refreshGps(15);
+      });
       window.addEventListener('hashchange', () => {
         route();
         // no celular o menu fica em cima do conteúdo: leva a tela até o que abriu
@@ -53,7 +62,7 @@ window.App = (function () {
 
     const locEl = document.getElementById('sidebar-location');
     if (locEl) {
-      locEl.innerHTML = window.UI.renderLocationWidget(window.Locations.getActive());
+      locEl.innerHTML = window.UI.renderLocationWidget(window.Locations.getActive(), { gps: window.Locations.isGpsActive(), error: window.Locations.getGpsError() });
     }
   }
 
@@ -211,8 +220,11 @@ window.App = (function () {
     window.UI.openLocationManager({
       locations: window.Locations.getAll(),
       activeId: window.Locations.getActiveId(),
+      gps: window.Locations.gpsLocation(),
+      gpsError: window.Locations.getGpsError(),
       onSetActive: (id) => {
         window.Locations.setActive(id);
+        if (id === window.Locations.GPS_ID) window.Locations.refreshGps(0);
         window.UI.closeModal();
         renderSidebarStats();
         if (location.hash === '#/plan' || location.hash === '#/viewpoints') route();
@@ -223,7 +235,6 @@ window.App = (function () {
       },
       onAdd: ({ name, lat, lon, bortle }) => {
         const newId = window.Locations.add({ name, lat, lon, bortle });
-        if (!window.Locations.getActiveId()) { window.Locations.setActive(newId); renderSidebarStats(); }
         if (location.hash === '#/plan' || location.hash === '#/viewpoints') route();
         window.UI.closeModal();
         openLocationManager();
@@ -909,7 +920,7 @@ python3 -m http.server 8000</pre>
       exif,
       objectIdHint,
       objectsList: allObjects,
-      defaultLocation: activeLoc ? activeLoc.name : '',
+      defaultLocation: activeLoc && !(activeLoc.isGps && !activeLoc.nearName) ? activeLoc.name : '',
       preOrig: fromFits ? fromFits.orig : null,
       onSubmit: async (formData) => {
         if (fromFits) { formData.orig = formData.orig || fromFits.orig; formData.originalBlob = fromFits.originalBlob; }
@@ -933,7 +944,7 @@ python3 -m http.server 8000</pre>
     window.UI.openSessionForm({
       objectId,
       objectsList: allObjects,
-      defaultLocation: activeLoc ? activeLoc.name : '',
+      defaultLocation: activeLoc && !(activeLoc.isGps && !activeLoc.nearName) ? activeLoc.name : '',
       onSubmit: async (formData) => {
         const { photoId: sessionId, objectId: savedObjectId } = await window.Upload.saveSession(formData);
         pushPhotoInBackground(sessionId);
