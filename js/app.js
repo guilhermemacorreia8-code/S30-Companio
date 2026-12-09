@@ -217,8 +217,12 @@ window.App = (function () {
         renderSidebarStats();
         if (location.hash === '#/plan' || location.hash === '#/viewpoints') route();
       },
-      onAdd: ({ name, lat, lon }) => {
-        const newId = window.Locations.add({ name, lat, lon });
+      onUpdate: (id, fields) => {
+        window.Locations.update(id, fields);
+        if (location.hash.startsWith('#/object/') || location.hash === '#/plan') route();
+      },
+      onAdd: ({ name, lat, lon, bortle }) => {
+        const newId = window.Locations.add({ name, lat, lon, bortle });
         if (!window.Locations.getActiveId()) { window.Locations.setActive(newId); renderSidebarStats(); }
         if (location.hash === '#/plan' || location.hash === '#/viewpoints') route();
         window.UI.closeModal();

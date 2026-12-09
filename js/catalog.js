@@ -40,12 +40,32 @@ window.Catalog = (function () {
   }
 
   /**
-   * Meta de integração sugerida — HEURÍSTICA baseada em prática comum da
-   * comunidade Seestar (não é um cálculo fotométrico de SNR real).
-   * Referência: sob céu Bortle 6, nebulosas/aglomerados brilhantes já ficam
-   * bons com 30-60min de stacking; galáxias mais fracas exigem bem mais tempo.
+   * Minutos pra um "bom resultado" com o S30 num céu de referência Bortle 6.
+   * HEURÍSTICA da prática da comunidade Seestar (não é SNR calculado).
+   * O ajuste pro seu céu (Bortle) fica em integration.js.
    */
-  function getExposureTarget(obj) {
+  function getReferenceMinutes(obj) {
+    if (obj.type === 'planeta' || obj.type === 'paisagem') return null;
+    const mag = obj.magnitude;
+    let base;
+    if (mag == null) base = 90;
+    else if (mag <= 5) base = 60;
+    else if (mag <= 7) base = 90;
+    else if (mag <= 8.5) base = 150;
+    else base = 240;
+    // galáxias: brilho superficial baixo; aglomerados: estrelas pontuais, sinal rápido
+    if (obj.type === 'galaxia') base *= 1.5;
+    if (obj.type === 'aglomerado') base *= 0.4;
+    // nebulosas planetárias (pequenas): brilho concentrado, rendem bem mais rápido que a magnitude sugere
+    if (obj.type === 'nebulosa' && obj.sizeArcmin && obj.sizeArcmin < 10) base *= 0.5;
+    return Math.round(base);
+  }
+
+  /**
+   * Meta de integração ("bom resultado") no céu dado — por padrão o de casa.
+   * Mantém a forma antiga { targetMinutes, filter, note } usada pelo resto do app.
+   */
+  function getExposureTarget(obj, bortle) {
     if (obj.type === 'planeta') {
       return {
         targetMinutes: null,
@@ -53,24 +73,11 @@ window.Catalog = (function () {
         note: 'Planetas usam captura de vídeo (lucky imaging), não stacking de longa exposição.',
       };
     }
-
-    const mag = obj.magnitude;
-    let baseMinutes;
-    if (mag == null) baseMinutes = 60;
-    else if (mag <= 5) baseMinutes = 30;
-    else if (mag <= 7) baseMinutes = 60;
-    else if (mag <= 8.5) baseMinutes = 90;
-    else baseMinutes = 150;
-
-    // galáxias têm brilho superficial menor que a magnitude integrada sugere
-    // aglomerados (estrelas pontuais) saturam o sinal muito mais rápido
-    let factor = 1;
-    if (obj.type === 'galaxia') factor = 1.4;
-    if (obj.type === 'aglomerado') factor = 0.4;
-
-    const targetMinutes = Math.round(baseMinutes * factor);
-    const filter = obj.type === 'nebulosa' ? 'Duo-band (Hα + OIII)' : 'Broadband (UV/IR cut)';
-
+    const filter = obj.type === 'nebulosa' ? 'Duo-band (Hα + OIII)' : 'Sem filtro (UV/IR cut)';
+    const t = window.Integration
+      ? window.Integration.targetsFor(obj, bortle || window.Integration.homeBortle())
+      : null;
+    const targetMinutes = t ? t.good : getReferenceMinutes(obj);
     return { targetMinutes, filter, note: null };
   }
 
@@ -100,5 +107,5 @@ window.Catalog = (function () {
     return Math.round((sizeArcmin / S30_FOV_ARCMIN.height) * 100);
   }
 
-  return { SEED, seedIfEmpty, findById, createCustomObject, getExposureTarget, S30_FOV_ARCMIN, getFovFillPercent };
+  return { SEED, seedIfEmpty, findById, createCustomObject, getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
 })();

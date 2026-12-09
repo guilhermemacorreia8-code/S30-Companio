@@ -417,7 +417,8 @@ window.PlannerView = (function () {
     if (saveGps) saveGps.addEventListener('click', () => {
       const name = prompt('Nome do local (ex.: Sítio, Casa da praia):');
       if (!name || !name.trim()) return;
-      const id = window.Locations.add({ name, lat: state.gps.lat, lon: state.gps.lon });
+      const b = prompt('Qualidade do céu aqui, de 1 (muito escuro) a 9 (centro de cidade grande):', '4');
+      const id = window.Locations.add({ name, lat: state.gps.lat, lon: state.gps.lon, bortle: window.Integration.clampBortle(b) || undefined });
       window.Locations.setActive(id);
       state.useGps = false;
       if (ctx.onLocationChanged) ctx.onLocationChanged();

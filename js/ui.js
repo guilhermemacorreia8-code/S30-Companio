@@ -605,70 +605,78 @@ window.UI = (function () {
           ['EXPOSIÇÃO TOTAL', formatExposure(totalExposure)],
         ];
 
+    const TS = window.TargetSheet;
+    const comparePhotos = mainPhotos.filter((p) => p.thumbUrl);
+    const isDeepSky = !isSolarSystemBody && !isLandscape;
+    const prog = isDeepSky && window.Integration ? window.Integration.progress(obj, mainPhotos) : null;
+    const canPlan = !isLandscape && window.Planner && window.Planner.hasCoords(obj);
+    const todayPlan = canPlan ? window.Planner.getPlan(new Date()) : [];
+    const deepRows = dataRows.filter(([k]) => !['SESSÕES', 'EXPOSIÇÃO TOTAL'].includes(k));
+    const neighbors = (allObjects || []).filter((o) => o.id !== obj.id && o.constellation === obj.constellation && o.constellation && o.constellation !== '—');
+    const meaning = obj.constellation && window.ConstellationData ? window.ConstellationData.get(obj.constellation) : null;
+
     root().innerHTML = `
-      <div class="detail-view">
+      <div class="detail-view ts-view">
         <button class="detail-back" id="btn-back">← Voltar ao catálogo</button>
 
-        <div class="detail-header">
-          <div>
-            <div class="detail-title__catalog">${escapeHtml(obj.catalog)} · ${escapeHtml(TYPE_LABELS[obj.type] || obj.type)}</div>
-            <h1 class="detail-title__name">${escapeHtml(obj.commonName)}</h1>
-            <div class="detail-title__meta">${escapeHtml(obj.constellation)}</div>
-          </div>
-          <div style="display:flex; gap:8px;">
-            <button class="btn-secondary" id="btn-log-session">+ Registrar sessão</button>
-            <button class="btn-primary" id="btn-add-photo-to-object" style="margin-left:0;">+ Foto</button>
-          </div>
+        ${TS.heroHtml(obj, mainPhotos, prog, {
+          typeLabel: TYPE_LABELS[obj.type] || obj.type,
+          isPlanet: isSolarSystemBody, isLandscape,
+          canPlan, inPlanTonight: todayPlan.includes(obj.id),
+        })}
+
+        <div class="ts-grid">
+          ${prog ? TS.progressHtml(obj, prog) : `
+            <div class="panel">
+              <div class="panel__title">Resumo</div>
+              ${isSolarSystemBody ? '<p class="panel__note">Corpo do sistema solar — captura por vídeo (lucky imaging), sem meta de integração.</p>' : ''}
+              ${isLandscape ? '<p class="panel__note">Paisagem/céu amplo — sem alvo pontual fixo.</p>' : ''}
+              <div class="data-grid">${dataRows.map(([label, value]) => `
+                <div class="data-row"><span class="data-row__label">${label}</span><span class="data-row__leader"></span><span class="data-row__value">${escapeHtml(value)}</span></div>`).join('')}</div>
+            </div>`}
+          ${canPlan ? TS.whenShellHtml() : ''}
         </div>
 
-        <div class="detail-grid-2col">
-          <div class="panel">
-            <div class="panel__title">Ficha do objeto</div>
-            ${isSolarSystemBody ? '<p class="panel__note">Corpo do sistema solar — posição varia dia a dia (efeméride), por isso não mostramos RA/Dec fixos aqui.</p>' : ''}
-            ${isLandscape ? '<p class="panel__note">Paisagem/céu amplo — sem alvo pontual fixo, por isso não mostramos RA/Dec/magnitude aqui.</p>' : ''}
-            <div class="data-grid">
-              ${dataRows.map(([label, value]) => `
-                <div class="data-row">
-                  <span class="data-row__label">${label}</span>
-                  <span class="data-row__leader"></span>
-                  <span class="data-row__value">${escapeHtml(value)}</span>
-                </div>`).join('')}
-            </div>
-          </div>
+        ${isDeepSky ? TS.framingHtml(obj, deepRows) : ''}
 
-          <div class="panel">
-            <div class="panel__title">Meta de integração <span class="panel__title-hint">heurística, não é SNR calculado</span></div>
-            ${renderExposureBar(obj, totalExposure)}
-            ${mainPhotos.length ? `<div class="panel__subtitle">Contribuição por sessão</div>${renderSessionChart(mainPhotos)}` : ''}
-          </div>
-        </div>
-
-        ${!isSolarSystemBody && !isLandscape ? renderFovAndAtlasRow(obj) : ''}
-        ${!isSolarSystemBody && !isLandscape ? renderContextPanel(obj, mainPhotos, allObjects || []) : ''}
-
-        ${mainPhotos.length >= 2 ? renderComparePanel(mainPhotos) : ''}
-        ${!isSolarSystemBody && !isLandscape ? renderSignalPanel(mainPhotos) : ''}
+        ${comparePhotos.length >= 2 ? renderComparePanel(comparePhotos) : ''}
 
         <div class="panel">
-          <div class="panel__title">Linha do tempo (${mainPhotos.length})</div>
-          ${mainPhotos.length ? renderTimeline(mainPhotos, detailsByParent) : '<p style="color:var(--ink-dim); font-size:13px;">Nenhuma foto ainda.</p>'}
+          <div class="panel__title">Linha do tempo <span class="pv-muted">${mainPhotos.length} ${mainPhotos.length === 1 ? 'sessão' : 'sessões'} · toque pra ampliar · ★ define a capa</span></div>
+          ${mainPhotos.length ? renderTimeline(mainPhotos, detailsByParent, obj) : '<p style="color:var(--ink-dim); font-size:13px;">Nenhuma foto ainda. Use "+ Foto" lá em cima.</p>'}
         </div>
 
-        <div class="panel">
-          <div class="panel__title">Sobre</div>
+        ${isDeepSky ? renderSignalPanel(mainPhotos) : ''}
+
+        <details class="panel ts-about">
+          <summary class="panel__title">Sobre ${escapeHtml(obj.commonName)}</summary>
           <div id="wiki-content">
             ${obj.wikiExtract
               ? `<p class="wiki-text">${escapeHtml(obj.wikiExtract)}</p>${obj.wikiUrl ? `<a href="${obj.wikiUrl}" target="_blank" rel="noopener" class="wiki-link">Ler mais na Wikipédia →</a>` : ''}`
               : '<p class="hint">Buscando informações na Wikipédia...</p>'}
           </div>
+          ${meaning ? `<div class="context-meaning">${escapeHtml(obj.constellation)}: ${escapeHtml(meaning.meaning)}</div>` : ''}
+          ${neighbors.length ? `
+            <div class="context-neighbors__label">TAMBÉM EM ${escapeHtml((obj.constellation || '').toUpperCase())}</div>
+            <div class="context-neighbors">${neighbors.map((n) => `<button class="context-neighbor" data-object-id="${escapeHtml(n.id)}">${escapeHtml(n.catalog)}${n.commonName ? ' · ' + escapeHtml(n.commonName) : ''}</button>`).join('')}</div>` : ''}
           <a class="wiki-link wiki-link--inspiration" target="_blank" rel="noopener"
              href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent(`"Seestar S30" ${obj.commonName}`)}">
             🔎 Ver fotos feitas com o S30 deste alvo (inspiração) →
           </a>
-        </div>
+        </details>
       </div>`;
 
-    if (mainPhotos.length >= 2) wireCompare(mainPhotos);
+    if (comparePhotos.length >= 2) wireCompare(comparePhotos);
+    if (canPlan) TS.fillWhen(obj);
+    if (isDeepSky) TS.wireFraming(obj, deepRows);
+    const planBtn = document.getElementById('btn-plan-tonight');
+    if (planBtn) planBtn.addEventListener('click', () => {
+      const today = new Date();
+      const ids = window.Planner.getPlan(today);
+      if (ids.includes(obj.id)) { location.hash = '#/plan'; return; }
+      window.Planner.setPlan(today, ids.concat(obj.id));
+      location.hash = '#/plan';
+    });
     wireTimeline(mainPhotos, handlers.onSetCover, handlers.onEdit, handlers.onDelete, handlers.onAddDetail, detailsByParent, obj, handlers.onAnalyze);
   }
 
@@ -801,30 +809,45 @@ window.UI = (function () {
       </div>`;
   }
 
-  function renderTimeline(photos, detailsByParent) {
+  function renderTimeline(photos, detailsByParent, obj) {
     detailsByParent = detailsByParent || {};
-    return `
-      <div class="timeline">
-        <div class="timeline__line"></div>
-        ${photos.map((p, i) => {
-          const moon = window.Moon.phaseForDate(new Date(p.captureDate));
-          const details = detailsByParent[p.id] || [];
-          return `
-          <div class="timeline-item" data-photo-index="${i}" tabindex="0" role="button">
-            <div class="timeline-item__dot"></div>
-            <div class="timeline-item__frame">
-              ${p.thumbUrl
-                ? `<img src="${p.thumbUrl}" alt="${formatDate(p.captureDate)}" loading="lazy" />`
-                : `<div class="timeline-item__placeholder">Sem foto<br />só sessão</div>`}
-              ${p.exposureSeconds ? `<span class="timeline-item__exposure">${formatExposure(p.exposureSeconds)}</span>` : ''}
-              ${p.thumbUrl ? `<button class="timeline-item__star ${p.isCover ? 'is-cover' : ''}" data-star-index="${i}" title="Definir como capa do alvo" aria-label="Definir como capa">★</button>` : ''}
-              ${details.length ? `<button class="timeline-item__detail-badge" data-detail-parent-index="${i}" title="${details.length} detalhe(s)">🔍 ${details.length}</button>` : ''}
-            </div>
-            <div class="timeline-item__date">${formatDate(p.captureDate)}</div>
-            <div class="timeline-item__moon">🌙 ${moon.illumination}%</div>
-          </div>`;
-        }).join('')}
-      </div>`;
+    const dur = window.TargetSheet ? window.TargetSheet.dur : (m) => m + ' min';
+    let cumulative = 0;
+    const items = photos.map((p, i) => {
+      const moon = window.Moon.phaseForDate(new Date(p.captureDate));
+      const details = detailsByParent[p.id] || [];
+      cumulative += (p.exposureSeconds || 0) / 60;
+      const site = window.Integration && p.exposureSeconds ? window.Integration.bortleForPhoto(p) : null;
+      const facts = [];
+      if (p.isLuckyImaging) {
+        if (p.framesStacked) facts.push(`${p.framesStacked} frames empilhados`);
+        if (p.framesKeptPercent) facts.push(`${p.framesKeptPercent}% aproveitado`);
+      } else if (p.frames && p.secondsPerFrame) {
+        facts.push(`${p.frames} × ${p.secondsPerFrame}s = ${dur((p.frames * p.secondsPerFrame) / 60)}`);
+      } else if (p.exposureSeconds) facts.push(dur(p.exposureSeconds / 60));
+      if (p.filterUsed) facts.push(p.filterUsed);
+      if (p.gain) facts.push(`ganho ${p.gain}`);
+      const where = p.location ? `${p.location}${site ? ` · Bortle ${site.bortle}${site.known ? '' : '?'}` : ''}` : (site ? `Bortle ${site.bortle}?` : '');
+      return `
+        <div class="timeline-item tl-card ${p.thumbUrl ? '' : 'tl-card--nophoto'}" data-photo-index="${i}" tabindex="0" role="button">
+          <div class="timeline-item__frame tl-card__frame">
+            ${p.thumbUrl
+              ? `<img src="${p.thumbUrl}" alt="${formatDate(p.captureDate)}" loading="lazy" />`
+              : `<div class="timeline-item__placeholder">Sessão sem foto</div>`}
+            <span class="tl-card__num">#${i + 1}</span>
+            ${p.thumbUrl ? `<button class="timeline-item__star ${p.isCover ? 'is-cover' : ''}" data-star-index="${i}" title="Definir como capa do alvo" aria-label="Definir como capa">★</button>` : ''}
+            ${details.length ? `<button class="timeline-item__detail-badge" data-detail-parent-index="${i}" title="${details.length} detalhe(s)">🔍 ${details.length}</button>` : ''}
+          </div>
+          <div class="tl-card__body">
+            <div class="tl-card__date">${formatDate(p.captureDate)}</div>
+            ${facts.length ? `<div class="tl-card__facts">${facts.map(escapeHtml).join(' · ')}</div>` : ''}
+            <div class="tl-card__meta">${where ? `📍 ${escapeHtml(where)} · ` : ''}🌙 ${moon.illumination}%</div>
+            ${p.exposureSeconds && !p.isLuckyImaging ? `<div class="tl-card__cum">acumulado: ${dur(cumulative)}</div>` : ''}
+            ${p.notes ? `<div class="tl-card__notes">${escapeHtml(p.notes.length > 120 ? p.notes.slice(0, 117) + '…' : p.notes)}</div>` : ''}
+          </div>
+        </div>`;
+    });
+    return `<div class="tl-grid">${items.join('')}</div>`;
   }
 
   function wireTimeline(photos, onSetCover, onEdit, onDelete, onAddDetail, detailsByParent, obj, onAnalyze) {
@@ -1131,7 +1154,12 @@ window.UI = (function () {
       </div>`;
   }
 
-  function openLocationManager({ locations, activeId, onSetActive, onAdd, onRemove }) {
+  function bortleOptions(selected) {
+    const L = window.Integration.BORTLE_LABEL;
+    return [9, 8, 7, 6, 5, 4, 3, 2, 1].map((b) => `<option value="${b}" ${Number(selected) === b ? 'selected' : ''}>Bortle ${b} — ${L[b]}</option>`).join('');
+  }
+
+  function openLocationManager({ locations, activeId, onSetActive, onAdd, onRemove, onUpdate }) {
     modalRoot().innerHTML = `
       <div class="modal-overlay" id="loc-overlay">
         <div class="modal">
@@ -1145,6 +1173,9 @@ window.UI = (function () {
                   <div class="loc-row__info">
                     <span class="loc-row__name">${escapeHtml(l.name)}</span>
                     <span class="loc-row__coords">${l.lat.toFixed(4)}°, ${l.lon.toFixed(4)}°</span>
+                    <select class="loc-bortle" data-loc-id="${l.id}" title="Qualidade do céu (escala Bortle)">
+                      ${l.bortle ? '' : '<option value="" selected>Bortle? (escolha)</option>'}${bortleOptions(l.bortle)}
+                    </select>
                   </div>
                   <div class="loc-row__actions">
                     <button class="btn-secondary loc-btn-activate" data-loc-id="${l.id}">${l.id === activeId ? '✓ Ativo' : 'Ativar'}</button>
@@ -1168,6 +1199,10 @@ window.UI = (function () {
                 <label>Longitude</label>
                 <input type="number" id="loc-field-lon" step="0.0001" placeholder="-44.5156" />
               </div>
+            </div>
+            <div class="form-field">
+              <label>Céu (escala Bortle) — <a href="https://www.lightpollutionmap.info" target="_blank" rel="noopener">ver no mapa de poluição luminosa</a></label>
+              <select id="loc-field-bortle">${bortleOptions(locations.length ? 4 : 9)}</select>
             </div>
             <button class="btn-secondary" id="loc-btn-add" style="width:100%;">Salvar local</button>
           </div>
@@ -1193,7 +1228,10 @@ window.UI = (function () {
       const lat = parseFloat(document.getElementById('loc-field-lat').value);
       const lon = parseFloat(document.getElementById('loc-field-lon').value);
       if (!name || isNaN(lat) || isNaN(lon)) { alert('Preenche nome, latitude e longitude.'); return; }
-      onAdd({ name, lat, lon });
+      onAdd({ name, lat, lon, bortle: Number(document.getElementById('loc-field-bortle').value) });
+    });
+    document.querySelectorAll('.loc-bortle').forEach((sel) => {
+      sel.addEventListener('change', () => { if (sel.value && onUpdate) onUpdate(sel.dataset.locId, { bortle: Number(sel.value) }); });
     });
   }
 
