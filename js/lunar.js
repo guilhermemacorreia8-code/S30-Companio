@@ -110,7 +110,8 @@ window.Lunar = (function () {
     out.sizeVsApogee = (405500 / out.distKm - 1) * 100;
     out.isSuper = out.distKm < 361000 && Math.abs(ph - 180) < 15;
     out.isMicro = out.distKm > 404000 && Math.abs(ph - 180) < 15;
-    if (obs && obs.lat != null) {
+    if (obs && Number.isFinite(Number(obs.lat)) && Number.isFinite(Number(obs.lon)) && obs.lat !== null && obs.lat !== '') {
+      obs = Object.assign({}, obs, { lat: Number(obs.lat), lon: Number(obs.lon), elevation: Number(obs.elevation) || 0 });
       const o = new Ast.Observer(obs.lat, obs.lon, obs.elevation || 0);
       const eq = Ast.Equator(Ast.Body.Moon, date, o, true, true);
       const hor = Ast.Horizon(date, o, eq.ra, eq.dec, 'normal');

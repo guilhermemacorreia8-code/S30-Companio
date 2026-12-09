@@ -45,9 +45,9 @@ window.ExifParser = (function () {
         // hora "de parede" da câmera (sem fuso) + fuso, se a câmera gravou
         localDateTime: dateOk ? wallClock(tags.DateTimeOriginal) : null,
         utcOffset: tags.OffsetTimeOriginal || tags.OffsetTime || null,
-        gpsLat: typeof tags.latitude === 'number' ? tags.latitude : null,
-        gpsLon: typeof tags.longitude === 'number' ? tags.longitude : null,
-        gpsAlt: typeof tags.GPSAltitude === 'number' ? Math.round(tags.GPSAltitude) : null,
+        gpsLat: Number.isFinite(tags.latitude) && Number.isFinite(tags.longitude) ? tags.latitude : null,
+        gpsLon: Number.isFinite(tags.latitude) && Number.isFinite(tags.longitude) ? tags.longitude : null,
+        gpsAlt: Number.isFinite(tags.GPSAltitude) ? Math.round(tags.GPSAltitude) : null,
         software: tags.Software || null,
         ...sensorInfo(tags),
       };

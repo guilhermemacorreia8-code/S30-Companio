@@ -245,7 +245,7 @@ window.App = (function () {
         <div class="fatal-error__title">Não consegui iniciar o armazenamento local</div>
         <p>${isStorageIssue
           ? 'O navegador bloqueou o IndexedDB' + (isFileProtocol ? ' — isso é comum ao abrir o arquivo direto (<code>file://</code>).' : '.')
-          : `Erro inesperado: <code>${escapeHtmlLite(err.message)}</code>`}
+          : `Erro inesperado: <code>${escapeHtmlLite(err && err.message ? err.message : String(err))}</code>`}
         </p>
         ${isFileProtocol ? `
           <p><strong>Solução:</strong> sirva a pasta por um servidor local em vez de abrir o HTML direto:</p>
@@ -304,7 +304,24 @@ python3 -m http.server 8000</pre>
 
   const SUN_ROUTE = /^#\/sol\/(\d+)$/;
 
+  /** Uma página com erro não derruba o app: mostra o aviso só nela. */
   function route() {
+    try {
+      routeView();
+    } catch (err) {
+      console.error('[S30 Cosmic Companion] Erro ao abrir a página:', err);
+      const msg = err && err.message ? err.message : String(err);
+      document.getElementById('app-root').innerHTML = `
+        <div class="fatal-error">
+          <div class="fatal-error__title">Não consegui abrir esta página</div>
+          <p>Erro: <code>${escapeHtmlLite(msg)}</code></p>
+          <p>Suas fotos estão salvas. Volte ao início e, se repetir, me mande essa mensagem.</p>
+          <button class="btn-primary" onclick="location.hash='#/'">← Voltar ao início</button>
+        </div>`;
+    }
+  }
+
+  function routeView() {
     const hash = location.hash || '#/';
     if (hash !== '#/viewpoints' && window.ViewpointsView) window.ViewpointsView.reset();
     if (hash === '#/plan') { renderPlanView(); return; }
@@ -317,6 +334,7 @@ python3 -m http.server 8000</pre>
     if (hash === '#/moon' || hash === '#/object/LUA') { if (hash !== '#/moon') history.replaceState(null, '', '#/moon'); renderMoonView(); return; }
     const mn = hash.match(/^#\/lua\/(\d+)$/);
     if (mn) { renderMoonPhoto(Number(mn[1])); return; }
+    if (hash === '#/deep') { renderDeepView(); return; }
     if (hash === '#/sun' || hash === '#/object/SOL') { if (hash !== '#/sun') history.replaceState(null, '', '#/sun'); renderSunView(); return; }
     const sn = hash.match(SUN_ROUTE);
     if (sn) { renderSunPhoto(Number(sn[1])); return; }
@@ -400,6 +418,14 @@ python3 -m http.server 8000</pre>
         await refreshData();
         location.hash = '#/landscapes';
       },
+    });
+  }
+
+  function renderDeepView() {
+    window.DeepView.render(document.getElementById('app-root'), {
+      objects: allObjects,
+      photosByObject,
+      onAddPhoto: () => triggerFilePick(null),
     });
   }
 
@@ -739,6 +765,7 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-view-landscapes').addEventListener('click', () => { location.hash = '#/landscapes'; });
     document.getElementById('btn-view-moon').addEventListener('click', () => { location.hash = '#/moon'; });
     document.getElementById('btn-view-sun').addEventListener('click', () => { location.hash = '#/sun'; });
+    document.getElementById('btn-view-deep').addEventListener('click', () => { location.hash = '#/deep'; });
     document.getElementById('btn-view-skymap').addEventListener('click', () => { location.hash = '#/skymap'; });
 
     document.getElementById('btn-backup').addEventListener('click', handleBackup);
@@ -842,8 +869,40 @@ python3 -m http.server 8000</pre>
     });
   }
 
-  async function handleIncomingFile(file, objectIdHint) {
-    const exif = await window.Upload.extractExif(file);
+  /** Arquivo FITS como foto: vira JPEG pra exibir, guarda o .fit original e preenche tudo pelo cabeçalho. */
+  async function handleIncomingFits(fitsFile, objectIdHint) {
+    const toast = document.createElement('div');
+    toast.className = 'fits-toast';
+    toast.textContent = 'Lendo o FITS…';
+    document.body.appendChild(toast);
+    let orig; let conv;
+    try {
+      orig = await window.OriginalFile.read(fitsFile);
+      conv = await window.FitsDecode.toImageFile(fitsFile);
+    } catch (e) {
+      toast.remove();
+      alert('Não consegui abrir esse FITS: ' + (e && e.message ? e.message : e));
+      return;
+    }
+    toast.remove();
+    const target = String((orig.fits && orig.fits.OBJECT) || '').toLowerCase();
+    const filt = String((orig.fits && orig.fits.FILTER) || '').toLowerCase();
+    let hint = objectIdHint;
+    if (!hint) {
+      if (/\b(sun|sol|solar)\b/.test(target) || /solar/.test(filt)) hint = 'SOL';
+      else if (/\b(moon|lua|luna)\b/.test(target)) hint = 'LUA';
+      else {
+        const m = target.match(/^\s*(m|ngc|ic)\s*0*(\d+)/i);
+        if (m) { const id = (m[1].toUpperCase() === 'M' ? 'M' : m[1].toUpperCase() + ' ') + m[2]; const o = allObjects.find((x) => x.id === id || x.catalog === id); if (o) hint = o.id; }
+      }
+    }
+    if (hint === 'SOL' && !allObjects.find((o) => o.id === 'SOL')) { await window.Catalog.createCustomObject({ id: 'SOL', commonName: 'Sol', type: 'planeta' }); await refreshData(); }
+    return handleIncomingFile(conv.file, hint, { orig, originalBlob: fitsFile });
+  }
+
+  async function handleIncomingFile(file, objectIdHint, fromFits) {
+    if (!fromFits && window.FitsDecode && window.FitsDecode.isFits(file)) return handleIncomingFits(file, objectIdHint);
+    const exif = fromFits ? Object.assign({}, fromFits.orig.exif) : await window.Upload.extractExif(file);
     const activeLoc = window.Locations.getActive();
     window.UI.openUploadForm({
       file,
@@ -851,7 +910,9 @@ python3 -m http.server 8000</pre>
       objectIdHint,
       objectsList: allObjects,
       defaultLocation: activeLoc ? activeLoc.name : '',
+      preOrig: fromFits ? fromFits.orig : null,
       onSubmit: async (formData) => {
+        if (fromFits) { formData.orig = formData.orig || fromFits.orig; formData.originalBlob = fromFits.originalBlob; }
         const { photoId, objectId } = await window.Upload.savePhoto(file, exif, formData);
         if (syncReady()) {
           const obj = await window.DB.getObject(objectId);

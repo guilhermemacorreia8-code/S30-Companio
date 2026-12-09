@@ -51,15 +51,16 @@ window.UI = (function () {
   }
 
   /** Liga o botão e preenche o formulário com o que for lido. Retorna () => último resultado. */
-  function wireOrigFile(prefix, ids, onAfter) {
+  function wireOrigFile(prefix, ids, onAfter, initial) {
     let last = null;
     const btn = document.getElementById(prefix + 'orig-btn');
-    if (!btn || !window.OriginalFile) return () => null;
-    window.OriginalFile.wireButton(btn, document.getElementById(prefix + 'orig-status'), (r) => {
+    if (!btn || !window.OriginalFile) return () => initial || null;
+    const apply = (r) => {
       last = r;
       const set = (id, v) => { const el = id && document.getElementById(id); if (el && v != null && v !== '') el.value = v; };
       if (r.form.dateISO) set(ids.date, localDateOf(r.form.dateISO));
       set(ids.frames, r.form.frames);
+      set(ids.stacked, r.form.frames);
       set(ids.spf, r.form.secondsPerFrame);
       set(ids.gain, r.form.gain);
       set(ids.software, r.form.software);
@@ -69,7 +70,13 @@ window.UI = (function () {
         set(ids.filter, /duo|ha|h-a|oiii|lp|nb/.test(ft) ? 'duoband' : /uv|ir|clear|none|l$/.test(ft) ? 'broadband' : null);
       }
       if (onAfter) onAfter(r);
-    });
+    };
+    window.OriginalFile.wireButton(btn, document.getElementById(prefix + 'orig-status'), apply);
+    if (initial) {
+      apply(initial);
+      const st = document.getElementById(prefix + 'orig-status');
+      if (st && initial.summary) st.innerHTML = '<strong>Lido do FITS:</strong><br>' + initial.summary.map(escapeHtml).join('<br>');
+    }
     return () => last;
   }
 
@@ -1292,7 +1299,7 @@ window.UI = (function () {
 
   // ---------- Modal de upload/formulário ----------
 
-  function openUploadForm({ file, exif, objectIdHint, onSubmit, onCancel, objectsList, defaultLocation }) {
+  function openUploadForm({ file, exif, objectIdHint, onSubmit, onCancel, objectsList, defaultLocation, preOrig }) {
     const previewUrl = URL.createObjectURL(file);
     const dateValue = exif.dateTimeOriginal
       ? exif.dateTimeOriginal.slice(0, 10)
@@ -1344,7 +1351,7 @@ ${origFileBlock('up-')}
               </div>
               <div>
                 <label>Segundos/frame</label>
-                <input type="number" id="field-seconds-per-frame" min="0" step="1" value="${exif.exposureTimeSeconds ? Math.round(exif.exposureTimeSeconds) : ''}" placeholder="ex: 10" />
+                <input type="number" id="field-seconds-per-frame" min="0" step="any" value="${exif.exposureTimeSeconds ? (exif.exposureTimeSeconds < 1 ? exif.exposureTimeSeconds : Math.round(exif.exposureTimeSeconds)) : ''}" placeholder="ex: 10" />
               </div>
             </div>
             <div class="form-field__computed" id="exposure-computed">= 0min de exposição total</div>
@@ -1442,7 +1449,7 @@ ${origFileBlock('up-')}
     const framesInput = document.getElementById('field-frames');
     const secondsInput = document.getElementById('field-seconds-per-frame');
     const computedEl = document.getElementById('exposure-computed');
-    const getOrig = wireOrigFile('up-', { date: 'field-date', frames: 'field-frames', spf: 'field-seconds-per-frame', gain: 'field-gain', software: 'field-software', focal: 'field-focal-length', filter: 'field-filter' }, () => updateComputed());
+    const getOrig = wireOrigFile('up-', { date: 'field-date', frames: 'field-frames', stacked: 'field-frames-stacked', spf: 'field-seconds-per-frame', gain: 'field-gain', software: 'field-software', focal: 'field-focal-length', filter: 'field-filter' }, () => updateComputed(), preOrig);
 
     function updateComputed() {
       const frames = parseFloat(framesInput.value || '0');
@@ -1686,7 +1693,7 @@ ${origFileBlock('ed-')}
     }
     framesInput.addEventListener('input', updateComputed);
     spfInput.addEventListener('input', updateComputed);
-    const getOrig = wireOrigFile('ed-', { date: 'edit-field-date', frames: 'edit-field-frames', spf: 'edit-field-spf', gain: 'edit-field-gain', software: 'edit-field-software', focal: 'edit-field-focal-length', filter: 'edit-field-filter' }, () => updateComputed());
+    const getOrig = wireOrigFile('ed-', { date: 'edit-field-date', frames: 'edit-field-frames', stacked: 'edit-field-frames-stacked', spf: 'edit-field-spf', gain: 'edit-field-gain', software: 'edit-field-software', focal: 'edit-field-focal-length', filter: 'edit-field-filter' }, () => updateComputed());
 
     const editObjSelect = document.getElementById('edit-field-object');
     function editIsPlanetSelected() {

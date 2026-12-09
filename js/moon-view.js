@@ -33,7 +33,7 @@ window.MoonView = (function () {
     const byName = p.location ? all.find((l) => l.name === p.location) : null;
     if (byName) return byName;
     const x = p.exifRaw || {};
-    if (x.gpsLat != null) return { name: 'GPS da foto', lat: x.gpsLat, lon: x.gpsLon, elevation: x.gpsAlt || 0 };
+    if (Number.isFinite(x.gpsLat) && Number.isFinite(x.gpsLon)) return { name: 'GPS da foto', lat: x.gpsLat, lon: x.gpsLon, elevation: x.gpsAlt || 0 };
     return window.Locations ? window.Locations.getActive() : null;
   }
 

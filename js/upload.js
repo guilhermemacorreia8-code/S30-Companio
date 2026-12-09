@@ -93,6 +93,8 @@ window.Upload = (function () {
       }
     }
 
+    if (formData.originalBlob) originalBlob = formData.originalBlob; // ex.: o .fit de onde saiu o JPEG
+
     let thumbBlob = null;
     if (displayBlob) {
       try {
@@ -163,7 +165,7 @@ window.Upload = (function () {
     );
     el.addEventListener('drop', (e) => {
       const files = Array.from(e.dataTransfer.files).filter((f) =>
-        /^image\//.test(f.type) || /\.(jpe?g|png|tiff?)$/i.test(f.name)
+        /^image\//.test(f.type) || /\.(jpe?g|png|tiff?|fits?|fts)$/i.test(f.name)
       );
       if (files.length) onFiles(files);
     });

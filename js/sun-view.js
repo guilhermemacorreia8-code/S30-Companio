@@ -31,7 +31,7 @@ window.SunView = (function () {
     const byName = p.location ? all.find((l) => l.name === p.location) : null;
     if (byName) return byName;
     const x = p.exifRaw || {};
-    if (x.gpsLat != null) return { name: 'GPS da foto', lat: x.gpsLat, lon: x.gpsLon, elevation: x.gpsAlt || 0 };
+    if (Number.isFinite(x.gpsLat) && Number.isFinite(x.gpsLon)) return { name: 'GPS da foto', lat: x.gpsLat, lon: x.gpsLon, elevation: x.gpsAlt || 0 };
     return window.Locations ? window.Locations.getActive() : null;
   }
   function timeKnown(p) { const x = p.exifRaw || {}; return !!(p.timeSet || x.localDateTime || x.dateTimeOriginal || (p.originalMeta && p.fits)); }
@@ -172,9 +172,12 @@ window.SunView = (function () {
     const tech = [];
     const cam = [x.cameraMake, x.cameraModel].filter(Boolean).join(' ');
     if (cam) tech.push(['Equipamento', esc(cam)]);
-    if (p.frames) tech.push(['Quadros', p.secondsPerFrame ? `${p.frames} × ${nf(p.secondsPerFrame, p.secondsPerFrame < 1 ? 4 : 1)} s` : String(p.frames)]);
+    const nFr = p.frames || p.framesStacked; const spf = p.secondsPerFrame || x.exposureTimeSeconds;
+    if (nFr) tech.push(['Quadros', spf ? `${nFr} × ${nf(spf, spf < 1 ? 4 : 1)} s` : String(nFr)]);
     if (p.gain != null && p.gain !== '') tech.push(['Ganho', String(p.gain)]);
-    if (p.filter) tech.push(['Filtro', esc(p.filter)]);
+    const filt = p.filter || (p.fits && p.fits.FILTER);
+    if (filt) tech.push(['Filtro', esc(filt)]);
+    if (p.originalMeta) tech.push(['Arquivo original', esc(p.originalMeta.fileName) + (p.originalMeta.sizeMB ? ` · ${nf(p.originalMeta.sizeMB, 1)} MB` : '')]);
 
     root.innerHTML = `
       <div class="detail-view mw-view mn-view sn-view sn-photo">

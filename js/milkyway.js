@@ -500,7 +500,7 @@ window.MilkyWay = (function () {
     const samePlace = place ? photos.filter((o) => o.placeId === place.id && o.id !== p.id) : [];
     const visits = place ? new Set(photos.filter((o) => o.placeId === place.id).map((o) => o.trip || new Date(o.captureDate).toISOString().slice(0, 7))).size : 0;
     const heading = typeof p.heading === 'number' ? p.heading : null;
-    const hasGps = x.gpsLat != null && x.gpsLon != null;
+    const hasGps = Number.isFinite(x.gpsLat) && Number.isFinite(x.gpsLon);
 
     root.innerHTML = `
       <div class="detail-view mw-view mw-photo">

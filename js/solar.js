@@ -57,7 +57,8 @@ window.Solar = (function () {
     const out = Object.assign({ date, distKm, diamArcmin }, o);
     // periélio (~147,1 mi km, jan) / afélio (~152,1 mi km, jul)
     out.distPct = ((distKm - 147.1e6) / (152.1e6 - 147.1e6)) * 100;
-    if (obs && obs.lat != null) {
+    if (obs && Number.isFinite(Number(obs.lat)) && Number.isFinite(Number(obs.lon)) && obs.lat !== null && obs.lat !== '') {
+      obs = Object.assign({}, obs, { lat: Number(obs.lat), lon: Number(obs.lon), elevation: Number(obs.elevation) || 0 });
       const ob = new Ast.Observer(obs.lat, obs.lon, obs.elevation || 0);
       const eq = Ast.Equator(Ast.Body.Sun, date, ob, true, true);
       const hor = Ast.Horizon(date, ob, eq.ra, eq.dec, 'normal');

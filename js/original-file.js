@@ -73,7 +73,7 @@ window.OriginalFile = (function () {
     const summary = [];
     if (instrument) summary.push(`Equipamento: ${instrument}`);
     if (dateISO) summary.push(`Início: ${new Date(dateISO).toLocaleString('pt-BR')}`);
-    if (frames && spf) summary.push(`Integração: ${frames} × ${Math.round(spf * 10) / 10}s = ${Math.round((totalSec || 0) / 60)} min`);
+    if (frames && spf) summary.push(`Integração: ${frames} × ${(spf < 1 ? Number(spf.toPrecision(2)) : Math.round(spf * 10) / 10)}s = ${Math.round((totalSec || 0) / 60)} min`);
     else if (totalSec) summary.push(`Exposição: ${Math.round(totalSec / 60)} min`);
     if (head.FILTER) summary.push(`Filtro: ${head.FILTER}`);
     if (head.GAIN != null) summary.push(`Ganho: ${head.GAIN}`);
@@ -97,7 +97,7 @@ window.OriginalFile = (function () {
       form: {
         dateISO,
         frames: frames || (spf && totalSec ? Math.round(totalSec / spf) : null),
-        secondsPerFrame: spf ? Math.round(spf * 100) / 100 : null,
+        secondsPerFrame: spf ? (spf < 1 ? Number(spf.toPrecision(3)) : Math.round(spf * 100) / 100) : null,
         exposureSeconds: totalSec ? Math.round(totalSec) : null,
         gain: num('GAIN'),
         filter: head.FILTER ? String(head.FILTER) : null,
@@ -120,7 +120,7 @@ window.OriginalFile = (function () {
     const t = x.exposureTimeSeconds;
     if (t || x.fNumber || x.iso) summary.push([t ? (t >= 1 ? `${t}s` : `1/${Math.round(1 / t)}s`) : null, x.fNumber ? `f/${x.fNumber}` : null, x.iso ? `ISO ${x.iso}` : null].filter(Boolean).join(' · '));
     if (x.localDateTime) summary.push(`Horário: ${x.localDateTime.replace('T', ' ')}${x.utcOffset ? ` (fuso ${x.utcOffset})` : ' (sem fuso gravado)'}`);
-    if (x.gpsLat != null) summary.push(`GPS: ${x.gpsLat.toFixed(4)}, ${x.gpsLon.toFixed(4)}`);
+    if (Number.isFinite(x.gpsLat) && Number.isFinite(x.gpsLon)) summary.push(`GPS: ${x.gpsLat.toFixed(4)}, ${x.gpsLon.toFixed(4)}`);
     if (x.pixelPitchUm) summary.push(`Pixel do sensor: ${x.pixelPitchUm} µm`);
     if (!cam) summary.push('O arquivo não trouxe dados de câmera.');
     return {
