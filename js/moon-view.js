@@ -93,6 +93,32 @@ window.MoonView = (function () {
       </div>`;
   }
 
+  /** Álbum: cada formação marcada quando apareceu perto da linha dia/noite (melhor relevo) numa foto sua. */
+  function albumHtml(states) {
+    const feats = L().FEATURES.filter((f) => f.kind === 'c' || f.kind === 'o');
+    const best = new Map(); // nome → {p, term}
+    states.forEach(({ p, st }) => {
+      if (p._ecl) return;
+      L().highlights(st, 99).forEach((f) => { if (!best.has(f.name) || !best.get(f.name).term) best.set(f.name, { p, term: true }); });
+      (p.moonFeatures || []).forEach((n) => { if (!best.has(n)) best.set(n, { p, term: false }); });
+    });
+    const term = feats.filter((f) => best.get(f.name) && best.get(f.name).term).length;
+    const seen = feats.filter((f) => best.has(f.name)).length;
+    return `
+      <div class="panel mn-album">
+        <div class="panel__title">Álbum de crateras <span class="mn-count">${term} de ${feats.length} com relevo</span></div>
+        <p class="hint">★ = a formação estava perto da linha entre dia e noite numa foto sua, onde as sombras mostram o relevo. ● = aparece numa foto, mas com luz de frente.${seen ? '' : ' Fotografe a Lua crescente ou minguante pra começar.'}</p>
+        <div class="mn-album__grid">
+          ${feats.map((f) => {
+            const b = best.get(f.name);
+            return `<button class="mn-feat ${b ? (b.term ? 'mn-feat--term' : 'mn-feat--seen') : ''}" ${b ? `data-open="${b.p.id}"` : 'disabled'} title="${esc(f.desc)}">
+              <span class="mn-feat__mark">${b ? (b.term ? '★' : '●') : '○'}</span>${esc(f.name)}
+            </button>`;
+          }).join('')}
+        </div>
+      </div>`;
+  }
+
   function todayHtml() {
     const loc = window.Locations ? window.Locations.getActive() : null;
     const now = new Date();
@@ -160,6 +186,7 @@ window.MoonView = (function () {
         </div>` : ''}
         ${todayHtml()}
         ${lunationHtml(states)}
+        ${albumHtml(states)}
         ${photos.length ? `<div class="mw-grid">${states.map(({ p, st }) => cardHtml(p, st)).join('')}</div>`
           : '<div class="panel mw-empty"><p>Nenhuma foto da Lua ainda. Envie a primeira: o app calcula a fase, a distância e a libração do instante da foto, e reconhece eclipses sozinho.</p></div>'}
       </div>`;
@@ -170,7 +197,7 @@ window.MoonView = (function () {
       el.addEventListener('click', open);
       el.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
     });
-    root.querySelectorAll('.mn-slot[data-open]').forEach((el) => el.addEventListener('click', () => ctx.onOpenPhoto(Number(el.dataset.open))));
+    root.querySelectorAll('.mn-slot[data-open], .mn-feat[data-open]').forEach((el) => el.addEventListener('click', () => ctx.onOpenPhoto(Number(el.dataset.open))));
   }
 
   // ---------- ficha da foto ----------
@@ -253,7 +280,8 @@ window.MoonView = (function () {
     root.innerHTML = `
       <div class="detail-view mw-view mn-view mn-photo">
         <button class="detail-back" id="btn-back">← Lua</button>
-        <div class="mn-hero">${img ? `<img src="${img}" alt="" id="mn-hero-img">` : '<div class="mw-hero__empty">Sem imagem neste aparelho</div>'}</div>
+        <div class="mn-hero">${img ? `<div class="mw-stage mn-stage" id="mn-stage"><img src="${img}" alt="" id="mn-hero-img"><div class="mw-stage__ov" id="mn-ov"></div></div>` : '<div class="mw-hero__empty">Sem imagem neste aparelho</div>'}</div>
+        ${img ? '<div class="panel mn-sky" id="mn-sky"></div>' : ''}
 
         <div class="mw-title">
           <div>
@@ -333,7 +361,8 @@ window.MoonView = (function () {
     root.querySelector('#mn-edit').addEventListener('click', ctx.onEdit);
     root.querySelector('#mn-delete').addEventListener('click', () => { if (confirm('Excluir esta foto da Lua?')) ctx.onDelete(); });
     const full = root.querySelector('#mn-full');
-    if (full) full.addEventListener('click', () => { const im = root.querySelector('#mn-hero-img'); if (im.requestFullscreen) im.requestFullscreen(); });
+    if (full) full.addEventListener('click', () => { const im = root.querySelector('#mn-stage'); if (im.requestFullscreen) im.requestFullscreen(); });
+    if (img) wireMoon(root, p, st, ecl, ctx, img);
     const dj = root.querySelector('#mn-danjon');
     if (dj) dj.addEventListener('change', () => ctx.onUpdate({ danjon: dj.value === '' ? null : Number(dj.value) }, { silent: true }));
     const ts = root.querySelector('#mn-time-save');
@@ -391,6 +420,104 @@ window.MoonView = (function () {
       ${ext.map((e) => `<text x="${X(e.t.getTime())}" y="${Y(e.v) + (e.hi ? -5 : 13)}" class="mn-tide__ext" text-anchor="middle">${e.v >= 0 ? '+' : ''}${e.v.toFixed(1)} m</text>`).join('')}
       ${vNow != null ? `<line x1="${xNow}" x2="${xNow}" y1="${pt}" y2="${H - pb}" class="mn-tide__now"/><circle cx="${xNow}" cy="${Y(vNow)}" r="4" class="mn-tide__dot"/><text x="${xNow + 6}" y="${pt + 8}" class="mn-tide__nowtxt">foto</text>` : ''}
     </svg>`;
+  }
+
+  // ---------- reconhecimento e camadas ----------
+
+  const MIRROR_KEY = 's30-moon-mirror';
+  function mirrorPref() { const v = localStorage.getItem(MIRROR_KEY); return v == null ? null : v === 'true'; }
+
+  function wireMoon(root, p, st, ecl, ctx, imgUrl) {
+    const MS = window.MoonSolver;
+    const panel = root.querySelector('#mn-sky');
+    const ov = root.querySelector('#mn-ov');
+    if (!MS || !panel) return;
+    let sol = p.moonSolve && p.moonSolve.version === 1 ? Object.assign({}, p.moonSolve) : null;
+
+    const draw = () => { ov.innerHTML = sol && !panel.dataset.hidden ? MS.buildSvg(sol, st, MS.getLayers()) : ''; };
+    const save = (extra) => {
+      p.moonSolve = sol;
+      ctx.onUpdate(Object.assign({ moonSolve: sol, moonFeatures: sol ? MS.visibleFeatures(sol, st) : null }, extra || {}), { silent: true });
+    };
+
+    const run = async () => {
+      if (!(p.blob instanceof Blob)) { panel.innerHTML = '<p class="hint">A foto em resolução plena não está neste aparelho.</p>'; return; }
+      panel.innerHTML = '<div class="mn-sky__status" id="mn-st">Reconhecendo a Lua…</div>';
+      const stEl = panel.querySelector('#mn-st');
+      try {
+        const r = await MS.solve(p.blob, st, ecl, (m) => { stEl.textContent = m; }, { mirror: mirrorPref() });
+        if (!r.ok) {
+          panel.innerHTML = '<p class="hint">Não achei o disco da Lua nesta foto (ela precisa estar inteira ou quase, sobre fundo escuro).</p><button class="btn-secondary" id="mn-retry">Tentar de novo</button>';
+          panel.querySelector('#mn-retry').addEventListener('click', run);
+          return;
+        }
+        sol = r.solution;
+        if (sol.confident && mirrorPref() == null) localStorage.setItem(MIRROR_KEY, String(sol.mirror));
+        save();
+        render();
+      } catch (e) {
+        panel.innerHTML = `<p class="hint">Falhou: ${esc(e.message || e)}</p>`;
+      }
+    };
+
+    const render = () => {
+      const L = MS.getLayers();
+      panel.innerHTML = `
+        <div class="mn-sky__head">
+          <div class="mn-sky__status ${sol.confident ? 'mn-sky__status--ok' : 'mn-sky__status--warn'}">
+            ${sol.confident ? '✓ Lua reconhecida: nomes desenhados na foto' : '⚠ Confira o encaixe: se os nomes não baterem com as manchas, gire ou espelhe abaixo'}
+          </div>
+          <div class="mn-sky__btns">
+            <button class="btn-secondary" id="mn-hide">${panel.dataset.hidden ? '👁 Mostrar' : '🙈 Esconder'}</button>
+            <button class="btn-secondary" id="mn-dl">⬇ Baixar com nomes</button>
+          </div>
+        </div>
+        <div class="mn-layers">${MS.LAYERS.map(([id, label]) => `<button class="mn-layer ${L[id] ? 'mn-layer--on' : ''}" data-layer="${id}">${label}</button>`).join('')}</div>
+        <details class="mn-adjust" ${sol.confident ? '' : 'open'}>
+          <summary>Ajustar encaixe</summary>
+          <div class="mn-adjust__row">
+            <label for="mn-rot">Girar</label>
+            <input type="range" id="mn-rot" min="0" max="359.5" step="0.5" value="${sol.theta}">
+            <span id="mn-rot-v">${Math.round(sol.theta)}°</span>
+          </div>
+          <div class="mn-adjust__row">
+            <button class="btn-secondary" id="mn-mirror">↔ ${sol.mirror ? 'Desespelhar' : 'Espelhar'}</button>
+            <button class="btn-secondary" id="mn-redo">↻ Reconhecer de novo</button>
+          </div>
+          <p class="hint">Muitos telescópios (inclusive o Seestar) entregam a imagem da Lua espelhada. O app lembra a sua escolha pras próximas fotos.</p>
+        </details>`;
+      draw();
+      panel.querySelectorAll('.mn-layer').forEach((b) => b.addEventListener('click', () => {
+        MS.setLayer(b.dataset.layer, !MS.getLayers()[b.dataset.layer]);
+        render();
+      }));
+      panel.querySelector('#mn-hide').addEventListener('click', () => {
+        if (panel.dataset.hidden) delete panel.dataset.hidden; else panel.dataset.hidden = '1';
+        render();
+      });
+      const rot = panel.querySelector('#mn-rot');
+      rot.addEventListener('input', () => { sol.theta = Number(rot.value); panel.querySelector('#mn-rot-v').textContent = `${Math.round(sol.theta)}°`; draw(); });
+      rot.addEventListener('change', () => { sol.auto = false; sol.confident = true; save(); });
+      panel.querySelector('#mn-mirror').addEventListener('click', () => {
+        sol.mirror = !sol.mirror; sol.auto = false; sol.confident = true;
+        localStorage.setItem(MIRROR_KEY, String(sol.mirror));
+        save(); render();
+      });
+      panel.querySelector('#mn-redo').addEventListener('click', () => { sol = null; run(); });
+      panel.querySelector('#mn-dl').addEventListener('click', async () => {
+        const btn = panel.querySelector('#mn-dl'); btn.disabled = true; btn.textContent = 'Gerando…';
+        try {
+          const blob = await window.SkyOverlay.renderToBlob(imgUrl, MS.buildSvg(sol, st, MS.getLayers()), 4096);
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `lua-${new Date(p.captureDate).toISOString().slice(0, 10)}.jpg`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        } finally { btn.disabled = false; btn.textContent = '⬇ Baixar com nomes'; }
+      });
+    };
+
+    if (sol) render(); else run();
   }
 
   return { setPhotos, renderHome, renderPhoto, phaseSvg };
