@@ -128,6 +128,7 @@ window.Planner = (function () {
       const moonEq = A.Equator('Moon', date, obs, true, true);
       const moonHor = A.Horizon(date, obs, moonEq.ra, moonEq.dec, 'normal');
       samples.push({
+        moonAz: moonHor.azimuth,
         date,
         dark: t >= darkStart.getTime() && t <= darkEnd.getTime(),
         moonRa: moonEq.ra, moonDec: moonEq.dec, moonAlt: moonHor.altitude,
@@ -173,11 +174,27 @@ window.Planner = (function () {
 
   // ---------- alvos ----------
 
+  // ---------- pontos de observação (janela, sacada...) ----------
+
+  /** Azimute dentro do trecho [from → to], indo no sentido horário (passa pelo Norte se precisar). */
+  function azInRange(az, from, to) {
+    const span = ((to - from) % 360 + 360) % 360;
+    const off = ((az - from) % 360 + 360) % 360;
+    return span === 0 ? true : off <= span;
+  }
+
+  /** O ponto (alt, az) aparece em algum trecho visível do ponto de observação? */
+  function viewContains(view, alt, az) {
+    if (!view || !view.segments || !view.segments.length) return true;
+    return view.segments.some((s) => azInRange(az, Number(s.azFrom), Number(s.azTo)) &&
+      alt >= Number(s.altMin) && alt <= Number(s.altMax));
+  }
+
   /**
    * Avalia um alvo na noite: curva de altitude, horas acima do mínimo no escuro,
    * altitude máxima, distância da Lua e uma nota pra ordenar.
    */
-  function evaluateTarget(obj, night, minAlt) {
+  function evaluateTarget(obj, night, minAlt, view) {
     const A = window.Astronomy;
     const body = PLANET_BODIES[obj.id];
     let ra = parseRA(obj.ra);
@@ -188,10 +205,15 @@ window.Planner = (function () {
     }
     if (!body && (ra == null || dec == null)) return null;
 
-    const alts = night.samples.map((s) => {
-      if (body === 'Moon') return s.moonAlt;
-      return A.Horizon(s.date, night.observer, ra, dec, 'normal').altitude;
+    const azs = [];
+    const alts = night.samples.map((s, i) => {
+      if (body === 'Moon') { azs[i] = s.moonAz; return s.moonAlt; }
+      const h = A.Horizon(s.date, night.observer, ra, dec, 'normal');
+      azs[i] = h.azimuth;
+      return h.altitude;
     });
+    const inView = alts.map((alt, i) => viewContains(view, alt, azs[i]));
+    const ok = (i) => alts[i] >= minAlt && inView[i];
 
     let usable = 0;
     let moonUpUsable = 0;
@@ -202,7 +224,7 @@ window.Planner = (function () {
     night.samples.forEach((s, i) => {
       if (!s.dark) return;
       if (alts[i] > maxAlt) { maxAlt = alts[i]; maxAt = s.date; }
-      if (alts[i] >= minAlt) {
+      if (ok(i)) {
         usable++;
         if (s.moonAlt > 0) moonUpUsable++;
         if (!firstUsable) firstUsable = s.date;
@@ -210,12 +232,19 @@ window.Planner = (function () {
       }
     });
     // planetas e a Lua valem mesmo no crepúsculo
+    let planetOk = 0;
     if (body) {
       night.samples.forEach((s, i) => {
-        if (s.dark) return;
-        if (alts[i] > maxAlt) { maxAlt = alts[i]; maxAt = s.date; }
+        if (!s.dark && alts[i] > maxAlt) { maxAlt = alts[i]; maxAt = s.date; }
+        if (ok(i)) {
+          planetOk++;
+          if (!firstUsable || s.date < firstUsable) firstUsable = s.date;
+          if (!lastUsable || s.date > lastUsable) lastUsable = s.date;
+        }
       });
     }
+    // alto o bastante em algum momento, mas nunca dentro da janela escolhida
+    const highEnough = night.samples.some((s, i) => (s.dark || body) && alts[i] >= minAlt);
 
     const bestIdx = night.samples.findIndex((s) => s.date === maxAt);
     const ref = night.samples[bestIdx >= 0 ? bestIdx : 0];
@@ -228,11 +257,11 @@ window.Planner = (function () {
     const moonImpact = (night.moon.illumination / 100) * moonUpFrac * (0.6 + 0.4 * closeness);
     const sens = MOON_SENSITIVITY[obj.type] != null ? MOON_SENSITIVITY[obj.type] : 0.8;
     let score = usableHours * (1 - sens * moonImpact) + Math.max(0, maxAlt) / 90 * 0.5;
-    if (body) score = maxAlt >= minAlt ? 2 + maxAlt / 90 : 0;
+    if (body) score = planetOk ? 2 + maxAlt / 90 : 0;
 
     let verdict;
-    if (body) verdict = maxAlt >= minAlt ? 'bom' : maxAlt > 0 ? 'baixo' : 'nao';
-    else if (!usable) verdict = maxAlt > 0 ? 'baixo' : 'nao';
+    if (body) verdict = planetOk ? 'bom' : view && highEnough ? 'fora' : maxAlt > 0 ? 'baixo' : 'nao';
+    else if (!usable) verdict = view && highEnough ? 'fora' : maxAlt > 0 ? 'baixo' : 'nao';
     else if (score >= 3) verdict = 'otimo';
     else if (score >= 1.5) verdict = 'bom';
     else verdict = 'possivel';
@@ -240,7 +269,8 @@ window.Planner = (function () {
     if (!body && obj.type === 'galaxia' && moonImpact > 0.5 && usable) verdict = 'possivel';
 
     return {
-      obj, alts, ra, dec,
+      obj, alts, azs, inView, ra, dec,
+      usableMinutesTotal: body ? planetOk * STEP_MIN : usable * STEP_MIN,
       usableMinutes: usable * STEP_MIN,
       firstUsable, lastUsable,
       maxAlt: Math.round(maxAlt), maxAt,
@@ -367,7 +397,7 @@ window.Planner = (function () {
 
   return {
     STEP_MIN, SUGGESTIONS, PLANET_BODIES,
-    isReady, hasCoords, parseRA, parseDec, dateKey,
+    isReady, hasCoords, parseRA, parseDec, dateKey, azInRange, viewContains,
     computeNight, evaluateTarget, buildSchedule,
     fetchForecast, forecastForNight,
     getPlan, setPlan,

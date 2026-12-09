@@ -9,7 +9,7 @@
 //
 // Mude CACHE_NAME só se mudar esta lista/estratégia.
 
-const CACHE_NAME = 's30-companion-v6';
+const CACHE_NAME = 's30-companion-v7';
 
 const APP_SHELL = [
   './',
@@ -33,6 +33,7 @@ const APP_SHELL = [
   './js/astro-events.js',
   './js/planner.js',
   './js/planner-view.js',
+  './js/viewpoints.js',
   './js/analysis.js',
   './js/analysis.worker.js',
   './js/ui.js',
@@ -81,7 +82,9 @@ async function networkFirst(request) {
   const cache = await caches.open(CACHE_NAME);
   try {
     const response = await Promise.race([
-      fetch(request),
+      // no-cache: sempre confere com o servidor (304 se não mudou), pra nunca
+      // misturar index.html novo com um .js antigo do cache HTTP do GitHub Pages
+      fetch(request, { cache: 'no-cache' }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NETWORK_TIMEOUT_MS)),
     ]);
     if (response && response.ok) cache.put(request, response.clone());

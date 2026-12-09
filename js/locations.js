@@ -40,6 +40,12 @@ window.Locations = (function () {
     return id;
   }
 
+  /** Atualiza campos de um local (ex.: pontos de observação). Sincroniza como o resto da lista. */
+  function update(id, fields) {
+    const locations = getAll().map((l) => (l.id === id ? Object.assign({}, l, fields) : l));
+    save(locations);
+  }
+
   function remove(id) {
     const locations = getAll().filter((l) => l.id !== id);
     save(locations);
@@ -64,5 +70,5 @@ window.Locations = (function () {
     return getAll().find((l) => l.id === id) || null;
   }
 
-  return { getAll, add, remove, getActive, getActiveId, setActive, clearActive, getUpdatedAt, replaceAll };
+  return { getAll, add, update, remove, getActive, getActiveId, setActive, clearActive, getUpdatedAt, replaceAll };
 })();

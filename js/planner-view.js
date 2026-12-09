@@ -10,6 +10,7 @@ window.PlannerView = (function () {
     possivel: { label: 'Possível', cls: 'pv-v--possivel' },
     baixo: { label: 'Baixo demais', cls: 'pv-v--baixo' },
     nao: { label: 'Não sobe', cls: 'pv-v--nao' },
+    fora: { label: 'Fora da janela', cls: 'pv-v--nao' },
   };
   const WEATHER = {
     limpo: { label: 'Céu limpo', icon: '✨' },
@@ -41,6 +42,15 @@ window.PlannerView = (function () {
     const h = Math.floor(min / 60);
     const m = Math.round(min % 60);
     return h ? `${h}h${m ? String(m).padStart(2, '0') : ''}` : `${m} min`;
+  }
+
+  const VIEW_KEY = 's30-plan-view-';
+
+  /** Ponto de observação escolhido pra este local (null = céu aberto). */
+  function currentView(place) {
+    if (!place || place.gps || !place.views || !place.views.length) return null;
+    const id = localStorage.getItem(VIEW_KEY + place.id);
+    return place.views.find((v) => v.id === id) || null;
   }
 
   function selectedDay() {
@@ -100,8 +110,9 @@ window.PlannerView = (function () {
       .concat(state.showSuggestions ? window.Planner.SUGGESTIONS.filter((s) => !catalogIds.has(s.id)) : []);
     const noCoords = ctx.allObjects.filter((o) => o.type !== 'paisagem' && !window.Planner.hasCoords(o));
 
+    const view = currentView(place);
     const evals = candidates
-      .map((o) => window.Planner.evaluateTarget(o, night, state.minAlt))
+      .map((o) => window.Planner.evaluateTarget(o, night, state.minAlt, view))
       .filter(Boolean)
       .map((e) => Object.assign(e, { inCatalog: catalogIds.has(e.obj.id), progress: progressOf(e.obj, ctx.photosByObject) }))
       .sort((a, b) => b.score - a.score);
@@ -111,7 +122,7 @@ window.PlannerView = (function () {
     const schedule = window.Planner.buildSchedule(planned, night);
 
     const typed = evals.filter((e) => state.type === 'all' || e.obj.type === state.type);
-    const visible = typed.filter((e) => state.showLow || (e.verdict !== 'baixo' && e.verdict !== 'nao'));
+    const visible = typed.filter((e) => state.showLow || (e.verdict !== 'baixo' && e.verdict !== 'nao' && e.verdict !== 'fora'));
     const hidden = typed.length - visible.length;
 
     root.innerHTML = shell(`
@@ -119,7 +130,7 @@ window.PlannerView = (function () {
       ${nightHtml(night)}
       ${scheduleHtml(schedule, night)}
       <div class="panel">
-        <div class="panel__title">Alvos da noite <span class="pv-muted">· acima de ${state.minAlt}° no escuro</span></div>
+        <div class="panel__title">Alvos da noite <span class="pv-muted">· acima de ${state.minAlt}° no escuro${view ? ' · pela ' + esc(view.name) : ''}</span></div>
         <div class="pv-filters">
           ${['all', 'nebulosa', 'galaxia', 'aglomerado', 'planeta'].map((t) => `<button class="chip ${state.type === t ? 'is-active' : ''}" data-pv-type="${t}">${t === 'all' ? 'Todos' : TYPE_LABEL[t]}</button>`).join('')}
           <label class="pv-check"><input type="checkbox" data-pv="suggestions" ${state.showSuggestions ? 'checked' : ''}> Sugestões do céu austral</label>
@@ -127,7 +138,7 @@ window.PlannerView = (function () {
         <div class="pv-list">
           ${visible.map((e) => targetRowHtml(e, night, planIds.includes(e.obj.id))).join('') || '<p class="panel__note">Nenhum alvo deste tipo sobe o bastante nesta noite.</p>'}
         </div>
-        ${hidden ? `<button class="btn-secondary pv-more" data-pv="showlow">${state.showLow ? 'Esconder' : 'Mostrar'} os ${hidden} que ficam baixos ou abaixo do horizonte</button>` : ''}
+        ${hidden ? `<button class="btn-secondary pv-more" data-pv="showlow">${state.showLow ? 'Esconder' : 'Mostrar'} os ${hidden} que ${view ? 'não passam pela ' + esc(view.name) + ' ou ficam baixos' : 'ficam baixos ou abaixo do horizonte'}</button>` : ''}
         ${noCoords.length ? `<p class="panel__note">${noCoords.length} alvo(s) do seu catálogo sem coordenadas não entram no plano: ${noCoords.slice(0, 6).map((o) => esc(o.commonName)).join(', ')}${noCoords.length > 6 ? '…' : ''}.</p>` : ''}
       </div>
     `);
@@ -168,7 +179,20 @@ window.PlannerView = (function () {
             ${[20, 25, 30, 40].map((a) => `<option value="${a}" ${state.minAlt === a ? 'selected' : ''}>mín. ${a}°</option>`).join('')}
           </select>
         </div>
+        ${place && !place.gps ? viewChipsHtml(place) : ''}
         ${place && place.gps ? `<div class="pv-gps-note">Posição: ${place.lat.toFixed(3)}°, ${place.lon.toFixed(3)}° <button class="btn-secondary pv-inline" data-pv="savegps">Salvar como local</button></div>` : ''}
+      </div>`;
+  }
+
+  function viewChipsHtml(place) {
+    const views = place.views || [];
+    const active = currentView(place);
+    return `
+      <div class="pv-days pv-views">
+        <span class="pv-views__label">Fotografar de:</span>
+        <button class="chip ${!active ? 'is-active' : ''}" data-pv-view="">🌌 Céu aberto</button>
+        ${views.map((v) => `<button class="chip ${active && active.id === v.id ? 'is-active' : ''}" data-pv-view="${esc(v.id)}">🏠 ${esc(v.name)}</button>`).join('')}
+        <button class="chip" data-pv="viewpoints">${views.length ? '⚙ Pontos' : '+ Janela / sacada'}</button>
       </div>`;
   }
 
@@ -259,7 +283,7 @@ window.PlannerView = (function () {
               <span class="pv-step__dot ${s.start ? 'pv-tl-' + (i % 5) : ''}"></span>
               <span class="pv-step__time">${s.start ? `${hhmm(s.start)} – ${hhmm(s.end)}` : 'sem horário'}</span>
               <span class="pv-step__name">${esc(s.eval.obj.commonName)}</span>
-              <span class="pv-step__dur">${s.start ? duration(s.minutes) : 'não fica acima do mínimo no escuro'}</span>
+              <span class="pv-step__dur">${s.start ? duration(s.minutes) : s.eval.verdict === 'fora' ? 'não passa por este ponto' : 'não fica acima do mínimo no escuro'}</span>
               <button class="pv-icon" data-pv-plan="${esc(s.eval.obj.id)}" title="Tirar do plano">✕</button>
             </li>`).join('')}
         </ol>
@@ -286,8 +310,20 @@ window.PlannerView = (function () {
       ${darkA >= 0 ? `<rect x="${x(darkA)}" y="0" width="${x(darkB) - x(darkA)}" height="${H}" class="pv-spark__dark"/>` : ''}
       <line x1="0" x2="${W}" y1="${y(state.minAlt)}" y2="${y(state.minAlt)}" class="pv-spark__min"/>
       ${moonSegs.map(([a, b]) => `<line x1="${x(a)}" x2="${x(b)}" y1="${H - 1}" y2="${H - 1}" class="pv-spark__moon"/>`).join('')}
-      <path d="${path}" class="pv-spark__line"/>
+      <path d="${path}" class="pv-spark__line ${e.inView && e.inView.some((v) => !v) ? 'pv-spark__line--dim' : ''}"/>
+      ${e.inView && e.inView.some((v) => !v) ? `<path d="${visiblePath(e, x, y)}" class="pv-spark__line pv-spark__line--view"/>` : ''}
     </svg>`;
+  }
+
+  /** Só os pedaços da curva em que o alvo está dentro da janela (e acima do mínimo). */
+  function visiblePath(e, x, y) {
+    let d = '';
+    let pen = false;
+    e.alts.forEach((a, i) => {
+      const ok = e.inView[i] && a >= state.minAlt;
+      if (ok) { d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(a).toFixed(1)} `; pen = true; } else pen = false;
+    });
+    return d || 'M0,0';
   }
 
   function progressOf(obj, photosByObject) {
@@ -355,6 +391,15 @@ window.PlannerView = (function () {
       if (ctx.onLocationChanged) ctx.onLocationChanged();
       rerender();
     });
+
+    root.querySelectorAll('[data-pv-view]').forEach((b) => b.addEventListener('click', () => {
+      if (!place || place.gps) return;
+      if (b.dataset.pvView) localStorage.setItem(VIEW_KEY + place.id, b.dataset.pvView);
+      else localStorage.removeItem(VIEW_KEY + place.id);
+      rerender();
+    }));
+    const vpBtn = root.querySelector('[data-pv="viewpoints"]');
+    if (vpBtn) vpBtn.addEventListener('click', () => { location.hash = '#/viewpoints'; });
 
     const minAlt = root.querySelector('[data-pv="minalt"]');
     if (minAlt) minAlt.addEventListener('change', () => {

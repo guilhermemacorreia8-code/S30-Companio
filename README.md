@@ -31,6 +31,7 @@ Botão **🔭 Plano da noite** na barra lateral. Escolha a noite (hoje até +6 d
 
 - **A noite:** pôr do sol, janela de noite astronômica (Sol a −18°), Lua (fase, nascer/ocaso, horas de escuro sem Lua) e previsão de nuvens hora a hora (Open-Meteo, até ~16 dias), com alerta de chuva, orvalho e vento.
 - **Alvos:** catálogo + sugestões do céu austral, ordenados por quanto tempo ficam acima da altitude mínima no escuro, descontando a Lua (galáxias sofrem mais; nebulosas de emissão menos, por causa do filtro duo-band). Mostra a curva de altitude e o quanto você já integrou de cada um.
+- **Pontos de observação:** cada local pode ter pontos (Janela do quarto, Sacada…) com o pedaço de céu visível — direção da borda esquerda à direita e altura da base ao topo. Escolhendo o ponto, o plano mostra só o que passa por ali. Mede-se copiando Alt/Az do app da Seestar (apontando o S30 pras bordas) ou com o celular (bússola + inclinação; correção da bússola padrão −21° no Sudeste, calibrável pela Lua).
 - **Roteiro:** marque ☆ nos alvos e o app monta a ordem (começa pelo que se põe primeiro) dividindo o escuro entre eles.
 
 Cálculos com [astronomy-engine](https://github.com/cosinekitty/astronomy) (MIT), guardada pro uso offline. Horários no fuso do aparelho.

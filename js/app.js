@@ -20,7 +20,14 @@ window.App = (function () {
       wireLocationButton();
       initAuth();
       route();
-      window.addEventListener('hashchange', route);
+      window.addEventListener('hashchange', () => {
+        route();
+        // no celular o menu fica em cima do conteúdo: leva a tela até o que abriu
+        if (window.matchMedia('(max-width: 640px)').matches) {
+          const main = document.querySelector('.main-area');
+          if (main) main.scrollIntoView({ block: 'start' });
+        }
+      });
     } catch (err) {
       console.error('[S30 Cosmic Companion] Falha na inicialização:', err);
       renderFatalError(err);
@@ -208,12 +215,12 @@ window.App = (function () {
         window.Locations.setActive(id);
         window.UI.closeModal();
         renderSidebarStats();
-        if (location.hash === '#/plan') route();
+        if (location.hash === '#/plan' || location.hash === '#/viewpoints') route();
       },
       onAdd: ({ name, lat, lon }) => {
         const newId = window.Locations.add({ name, lat, lon });
         if (!window.Locations.getActiveId()) { window.Locations.setActive(newId); renderSidebarStats(); }
-        if (location.hash === '#/plan') route();
+        if (location.hash === '#/plan' || location.hash === '#/viewpoints') route();
         window.UI.closeModal();
         openLocationManager();
       },
@@ -283,7 +290,9 @@ python3 -m http.server 8000</pre>
 
   function route() {
     const hash = location.hash || '#/';
+    if (hash !== '#/viewpoints' && window.ViewpointsView) window.ViewpointsView.reset();
     if (hash === '#/plan') { renderPlanView(); return; }
+    if (hash === '#/viewpoints') { renderViewpointsView(); return; }
     if (hash === '#/coverage') { renderCoverageView(); return; }
     if (hash === '#/dashboard') { renderDashboardView(); return; }
     if (hash === '#/landscapes') { renderLandscapesView(); return; }
@@ -309,6 +318,15 @@ python3 -m http.server 8000</pre>
       },
       onManageLocations: () => openLocationManager(),
       onLocationChanged: () => renderSidebarStats(),
+    });
+  }
+
+  function renderViewpointsView() {
+    window.ViewpointsView.render(document.getElementById('app-root'), {
+      onDone: () => { location.hash = '#/plan'; },
+      onManageLocations: () => openLocationManager(),
+      onLocationChanged: () => renderSidebarStats(),
+      onSaved: () => { if (syncReady()) triggerSync({ interactive: false }); },
     });
   }
 
