@@ -281,7 +281,7 @@ window.MoonView = (function () {
       <div class="detail-view mw-view mn-view mn-photo">
         <button class="detail-back" id="btn-back">← Lua</button>
         <div class="mn-hero">${img ? `<div class="mw-stage mn-stage" id="mn-stage"><img src="${img}" alt="" id="mn-hero-img"><div class="mw-stage__ov" id="mn-ov"></div></div>` : '<div class="mw-hero__empty">Sem imagem neste aparelho</div>'}</div>
-        ${img ? '<div class="panel mn-sky" id="mn-sky"></div>' : ''}
+        ${img ? '<div class="panel mn-sky" id="mn-sky"></div><div class="panel mn-tools" id="mn-tools"></div>' : ''}
 
         <div class="mw-title">
           <div>
@@ -344,6 +344,8 @@ window.MoonView = (function () {
           </div>
         </div>
 
+        <div id="mn-comp"></div>
+
         <div class="panel mn-tide">
           <div class="panel__title">Maré</div>
           <div class="mn-tide__kind mn-tide__kind--${tide.cls}"><strong>${tide.name}</strong> · ${tide.txt}</div>
@@ -361,8 +363,9 @@ window.MoonView = (function () {
     root.querySelector('#mn-edit').addEventListener('click', ctx.onEdit);
     root.querySelector('#mn-delete').addEventListener('click', () => { if (confirm('Excluir esta foto da Lua?')) ctx.onDelete(); });
     const full = root.querySelector('#mn-full');
-    if (full) full.addEventListener('click', () => { const im = root.querySelector('#mn-stage'); if (im.requestFullscreen) im.requestFullscreen(); });
-    if (img) wireMoon(root, p, st, ecl, ctx, img);
+    // tela cheia no quadro de fora: a foto e o desenho continuam do mesmo tamanho, centralizados
+    if (full) full.addEventListener('click', () => { const box = root.querySelector('.mn-hero'); if (box.requestFullscreen) box.requestFullscreen(); else window.open(img, '_blank'); });
+    if (img) wireMoon(root, p, st, ecl, ctx, img, { place, when, known });
     const dj = root.querySelector('#mn-danjon');
     if (dj) dj.addEventListener('change', () => ctx.onUpdate({ danjon: dj.value === '' ? null : Number(dj.value) }, { silent: true }));
     const ts = root.querySelector('#mn-time-save');
@@ -427,14 +430,33 @@ window.MoonView = (function () {
   const MIRROR_KEY = 's30-moon-mirror';
   function mirrorPref() { const v = localStorage.getItem(MIRROR_KEY); return v == null ? null : v === 'true'; }
 
-  function wireMoon(root, p, st, ecl, ctx, imgUrl) {
+  function wireMoon(root, p, st, ecl, ctx, imgUrl, meta) {
     const MS = window.MoonSolver;
     const panel = root.querySelector('#mn-sky');
     const ov = root.querySelector('#mn-ov');
     if (!MS || !panel) return;
     let sol = p.moonSolve && p.moonSolve.version === 1 ? Object.assign({}, p.moonSolve) : null;
 
-    const draw = () => { ov.innerHTML = sol && !panel.dataset.hidden ? MS.buildSvg(sol, st, MS.getLayers()) : ''; };
+    const svgNow = () => (sol && !panel.dataset.hidden ? MS.buildSvg(sol, st, MS.getLayers()) : '');
+    const draw = () => { ov.innerHTML = svgNow(); fillComp(); };
+    const fillComp = () => {
+      const box = root.querySelector('#mn-comp');
+      if (!box) return;
+      const list = sol ? MS.visibleMaria(sol, st) : [];
+      box.innerHTML = list.length ? `
+        <div class="panel mn-comp">
+          <div class="panel__title">Composição dos mares nesta foto</div>
+          <p class="hint">Os mares são lava solidificada (basalto). O teor de titânio muda a cor real: <span style="color:${MS.COMP_COLOR.alto}">● alto (azulado)</span> <span style="color:${MS.COMP_COLOR.medio}">● médio</span> <span style="color:${MS.COMP_COLOR.baixo}">● baixo, rico em ferro (alaranjado)</span>. Valores aproximados, de missões orbitais e amostras.</p>
+          <div class="mn-comp__grid">${list.map((m) => `
+            <div class="mn-comp__item">
+              <div class="mn-comp__name"><span style="background:${m.color}"></span>${esc(m.name)}</div>
+              <div class="mn-comp__row">Titânio: ${esc(m.ti)}</div>
+              <div class="mn-comp__row">Idade: ${esc(m.age)} bilhões de anos</div>
+              ${m.samples !== '—' ? `<div class="mn-comp__row">Amostras: ${esc(m.samples)}</div>` : ''}
+            </div>`).join('')}</div>
+          <p class="hint">Ligue a camada "Composição" acima pra ver no mapa, ou o filtro "Lua mineral" pra ver nas cores da sua própria foto.</p>
+        </div>` : '';
+    };
     const save = (extra) => {
       p.moonSolve = sol;
       ctx.onUpdate(Object.assign({ moonSolve: sol, moonFeatures: sol ? MS.visibleFeatures(sol, st) : null }, extra || {}), { silent: true });
@@ -507,7 +529,8 @@ window.MoonView = (function () {
       panel.querySelector('#mn-dl').addEventListener('click', async () => {
         const btn = panel.querySelector('#mn-dl'); btn.disabled = true; btn.textContent = 'Gerando…';
         try {
-          const blob = await window.SkyOverlay.renderToBlob(imgUrl, MS.buildSvg(sol, st, MS.getLayers()), 4096);
+          const cv = await window.MoonMineral.composite(baseNow(), MS.buildSvg(sol, st, MS.getLayers()), sol.imgW, sol.imgH, 4096);
+          const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
           const a = document.createElement('a');
           a.href = URL.createObjectURL(blob);
           a.download = `lua-${new Date(p.captureDate).toISOString().slice(0, 10)}.jpg`;
@@ -516,6 +539,78 @@ window.MoonView = (function () {
         } finally { btn.disabled = false; btn.textContent = '⬇ Baixar com nomes'; }
       });
     };
+
+    // ---------- Lua mineral + card ----------
+    const tools = root.querySelector('#mn-tools');
+    const imgEl = root.querySelector('#mn-hero-img');
+    const stage = root.querySelector('#mn-stage');
+    let mineral = null; // canvas
+    let gain = 8;
+    let mineralColorful = false;
+    const baseNow = () => mineral || imgEl;
+    const applyMineral = () => {
+      const r = window.MoonMineral.mineralize(imgEl, gain, 2400);
+      if (mineral) mineral.remove();
+      mineral = r.canvas; mineral.className = 'mn-mineral';
+      mineralColorful = r.colorful;
+      stage.insertBefore(mineral, stage.firstChild);
+      imgEl.style.display = 'none';
+      const note = tools.querySelector('#mn-min-note');
+      note.textContent = r.colorful
+        ? (ecl && ecl.stage !== 'penumbral' ? 'Durante o eclipse a cor vem da sombra da Terra, não do solo: o efeito fica estranho.' : 'Azul: basalto rico em titânio. Laranja/marrom: rico em ferro e pobre em titânio. Cores exageradas de propósito.')
+        : 'Esta foto está em preto e branco (ou quase sem cor): o filtro precisa da foto colorida, como sai do S30.';
+    };
+    const removeMineral = () => { if (mineral) { mineral.remove(); mineral = null; } imgEl.style.display = ''; };
+    const renderTools = () => {
+      tools.innerHTML = `
+        <div class="mn-tools__row">
+          <button class="btn-secondary ${mineral ? 'mn-on' : ''}" id="mn-min">🎨 Lua mineral${mineral ? ': ligado' : ''}</button>
+          ${mineral ? `<label class="mn-tools__gain">Intensidade <input type="range" id="mn-gain" min="3" max="18" step="1" value="${gain}"></label>` : ''}
+          <button class="btn-secondary" id="mn-card">📱 Card 4:5 (Instagram)</button>
+        </div>
+        <div class="hint" id="mn-min-note">${mineral ? '' : 'O filtro realça as cores reais do solo, que existem mas são fracas demais pra ver a olho.'}</div>`;
+      tools.querySelector('#mn-min').addEventListener('click', () => {
+        if (mineral) { removeMineral(); renderTools(); return; }
+        const b = tools.querySelector('#mn-min'); b.disabled = true; b.textContent = 'Processando…';
+        setTimeout(() => { renderTools(); applyMineral(); }, 30);
+      });
+      const g = tools.querySelector('#mn-gain');
+      if (g) g.addEventListener('change', () => { gain = Number(g.value); applyMineral(); });
+      tools.querySelector('#mn-card').addEventListener('click', async () => {
+        const b = tools.querySelector('#mn-card'); b.disabled = true; b.textContent = 'Gerando…';
+        try {
+          const MM = window.MoonMineral;
+          const cv = await MM.composite(baseNow(), svgNow(), sol && sol.imgW, sol && sol.imgH, 3000);
+          let crop = null;
+          if (sol) {
+            const k = cv.width / sol.imgW;
+            const size = Math.min(cv.width, cv.height, sol.r * k * 2.7);
+            crop = {
+              x: Math.max(0, Math.min(cv.width - size, sol.cx * k - size / 2)),
+              y: Math.max(0, Math.min(cv.height - size, sol.cy * k - size / 2)),
+              size,
+            };
+          }
+          const facts = [`${nf(st.ageDays, 1)} dias de lunação`, `${nf(st.distKm)} km`, `⌀ ${nf(st.diamArcmin, 1)}′`];
+          if (p.frames) facts.push(`${p.frames} quadros`);
+          if (mineral && mineralColorful) facts.push('Lua mineral');
+          const blob = await MM.card({
+            source: cv, crop,
+            kicker: ecl ? `Eclipse lunar ${L().ECL_KIND[ecl.kind]}` : (st.isSuper ? 'Superlua' : 'Lua'),
+            title: `${st.phaseName} · ${nf(st.illum)}%`,
+            subtitle: [fmtDate(meta.when, meta.known), meta.place ? meta.place.name : null].filter(Boolean).join(' · '),
+            facts,
+            footer: 'S30 Cosmic Companion',
+          });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `lua-card-${new Date(p.captureDate).toISOString().slice(0, 10)}.jpg`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        } finally { b.disabled = false; b.textContent = '📱 Card 4:5 (Instagram)'; }
+      });
+    };
+    if (tools && imgEl) renderTools();
 
     if (sol) render(); else run();
   }

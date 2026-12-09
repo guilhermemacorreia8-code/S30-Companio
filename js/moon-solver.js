@@ -32,6 +32,24 @@ window.MoonSolver = (function () {
     ['', -5.2, -68.6, 172, 0.5, 0], ['', 51.6, -9.4, 101, 0.55, 0],
   ].map(([name, lat, lon, km, alb, label]) => ({ name, lat, lon, rad: (km / 2) / MOON_R_KM, alb, label }));
 
+  // composição aproximada dos basaltos (titânio), idade em bilhões de anos e amostras trazidas
+  const COMP = {
+    'Mar da Tranquilidade': ['alto', 'alto', '3,6 a 3,9', 'Apollo 11'],
+    'Mar da Serenidade': ['baixo', 'baixo a médio', '3,4 a 3,8', 'Apollo 17 (na borda)'],
+    'Mar da Chuva': ['medio', 'médio, alto nos fluxos do oeste', '2,5 a 3,5', 'Apollo 15 (na borda)'],
+    'Mar das Crises': ['baixo', 'baixo', '~3,4', 'Luna 24'],
+    'Mar da Fecundidade': ['baixo', 'baixo a médio', '~3,4', 'Luna 16'],
+    'Mar do Néctar': ['baixo', 'baixo', '~3,8', '—'],
+    'Oceano das Tempestades': ['alto', 'alto no oeste', '1,2 a 3,5 (os mais jovens da Lua)', "Apollo 12, Chang'e 5"],
+    'Mar das Nuvens': ['baixo', 'baixo', '~3,5', '—'],
+    'Mar dos Humores': ['baixo', 'baixo a médio', '~3,5', '—'],
+    'Mar do Frio': ['baixo', 'baixo', '~3,6', '—'],
+    'Mar dos Vapores': ['medio', 'médio', '~3,5', '—'],
+    'Mar das Ilhas': ['medio', 'médio', '~3,3', '—'],
+    'Mar Conhecido': ['baixo', 'baixo', '~3,4', 'Apollo 14 (perto)'],
+  };
+  const COMP_COLOR = { alto: '#3f86ff', medio: '#a27cff', baixo: '#ff9a3d' };
+
   // ---------- geometria ----------
 
   function vec(lat, lon) {
@@ -332,9 +350,9 @@ window.MoonSolver = (function () {
   // ---------- 4. desenho ----------
 
   const LAYERS = [
-    ['mares', 'Mares'], ['crateras', 'Crateras'], ['pousos', 'Pousos'], ['grade', 'Grade'], ['terminador', 'Dia/noite'],
+    ['mares', 'Mares'], ['composicao', 'Composição'], ['crateras', 'Crateras'], ['pousos', 'Pousos'], ['grade', 'Grade'], ['terminador', 'Dia/noite'],
   ];
-  const DEFAULT_ON = { mares: true, crateras: true, pousos: true, grade: false, terminador: false };
+  const DEFAULT_ON = { composicao: false, mares: true, crateras: true, pousos: true, grade: false, terminador: false };
   const LKEY = 's30-moon-layers';
   function getLayers() {
     try { return Object.assign({}, DEFAULT_ON, JSON.parse(localStorage.getItem(LKEY) || '{}')); } catch (e) { return Object.assign({}, DEFAULT_ON); }
@@ -378,6 +396,23 @@ window.MoonSolver = (function () {
       parts.push(polyline(pts, 'mo-term'));
     }
     const label = (p, text, cls, dx, anchor) => `<text class="${cls}" x="${(p.px + (dx || 0)).toFixed(1)}" y="${(p.py + fs * 0.35).toFixed(1)}" font-size="${fs.toFixed(1)}"${anchor ? ` text-anchor="${anchor}"` : ''}>${esc(text)}</text>`;
+    if (layers.composicao) {
+      DARK.filter((m) => COMP[m.name]).forEach((m) => {
+        const c = vec(m.lat, m.lon);
+        const a = Math.abs(c[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+        let e1 = [c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2], c[0] * a[1] - c[1] * a[0]];
+        const n1 = Math.hypot(...e1); e1 = e1.map((x) => x / n1);
+        const e2 = [c[1] * e1[2] - c[2] * e1[1], c[2] * e1[0] - c[0] * e1[2], c[0] * e1[1] - c[1] * e1[0]];
+        const pts = [];
+        for (let i = 0; i < 48; i++) {
+          const t = (i / 48) * 2 * Math.PI;
+          const p = [0, 1, 2].map((k) => Math.cos(m.rad) * c[k] + Math.sin(m.rad) * (Math.cos(t) * e1[k] + Math.sin(t) * e2[k]));
+          const q = toPixel(sol, geo, Math.asin(p[2]) / D, Math.atan2(p[1], p[0]) / D);
+          if (q.z > 0) pts.push(`${q.px.toFixed(1)},${q.py.toFixed(1)}`);
+        }
+        if (pts.length > 8) parts.push(`<polygon class="mo-comp" points="${pts.join(' ')}" fill="${COMP_COLOR[COMP[m.name][0]]}"/>`);
+      });
+    }
     if (layers.mares) {
       DARK.filter((m) => m.label && m.name).forEach((m) => {
         const p = toPixel(sol, geo, m.lat, m.lon);
@@ -414,6 +449,7 @@ window.MoonSolver = (function () {
         .mo-land path{fill:#ff7a6b}
         .mo-land__t{fill:#ffb3a8;font-family:system-ui,sans-serif;font-weight:600;paint-order:stroke;stroke:rgba(0,0,0,.8);stroke-width:${(2.2 * u).toFixed(2)}}
         .mo-dim{opacity:.45}
+        .mo-comp{opacity:.28;stroke:none}
       </style>
       ${parts.join('')}
     </svg>`;
@@ -425,5 +461,11 @@ window.MoonSolver = (function () {
     return window.Lunar.FEATURES.filter((f) => toPixel(sol, geo, f.lat, f.lon).z > 0.15).map((f) => f.name);
   }
 
-  return { solve, buildSvg, LAYERS, getLayers, setLayer, visibleFeatures, toPixel, geometry };
+  /** Mares visíveis com composição (pro cartão da ficha). */
+  function visibleMaria(sol, st) {
+    const geo = geometry(st);
+    return DARK.filter((m) => COMP[m.name] && toPixel(sol, geo, m.lat, m.lon).z > 0.1).map((m) => ({ name: m.name, cls: COMP[m.name][0], ti: COMP[m.name][1], age: COMP[m.name][2], samples: COMP[m.name][3], color: COMP_COLOR[COMP[m.name][0]] }));
+  }
+
+  return { solve, buildSvg, visibleMaria, COMP_COLOR, LAYERS, getLayers, setLayer, visibleFeatures, toPixel, geometry };
 })();
