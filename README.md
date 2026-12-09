@@ -25,6 +25,16 @@ e acesse `http://localhost:8000`.
 - **Opcionalmente** no seu Google Drive, se você conectar — aí catálogo, sessões, locais e uma versão comprimida de cada foto sincronizam entre celular e computador.
 - Sem conectar, nada sai do dispositivo: use **Backup (.json)** na sidebar regularmente.
 
+## Plano da noite
+
+Botão **🔭 Plano da noite** na barra lateral. Escolha a noite (hoje até +6 dias) e o local (salvo ou GPS):
+
+- **A noite:** pôr do sol, janela de noite astronômica (Sol a −18°), Lua (fase, nascer/ocaso, horas de escuro sem Lua) e previsão de nuvens hora a hora (Open-Meteo, até ~16 dias), com alerta de chuva, orvalho e vento.
+- **Alvos:** catálogo + sugestões do céu austral, ordenados por quanto tempo ficam acima da altitude mínima no escuro, descontando a Lua (galáxias sofrem mais; nebulosas de emissão menos, por causa do filtro duo-band). Mostra a curva de altitude e o quanto você já integrou de cada um.
+- **Roteiro:** marque ☆ nos alvos e o app monta a ordem (começa pelo que se põe primeiro) dividindo o escuro entre eles.
+
+Cálculos com [astronomy-engine](https://github.com/cosinekitty/astronomy) (MIT), guardada pro uso offline. Horários no fuso do aparelho.
+
 ## Sincronização (Google Drive)
 
 - Passo a passo pra configurar: [GOOGLE-DRIVE-SETUP.md](GOOGLE-DRIVE-SETUP.md). O Client ID vai em `js/config.js` (vazio = sync desligado).

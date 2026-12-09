@@ -208,9 +208,12 @@ window.App = (function () {
         window.Locations.setActive(id);
         window.UI.closeModal();
         renderSidebarStats();
+        if (location.hash === '#/plan') route();
       },
       onAdd: ({ name, lat, lon }) => {
-        window.Locations.add({ name, lat, lon });
+        const newId = window.Locations.add({ name, lat, lon });
+        if (!window.Locations.getActiveId()) { window.Locations.setActive(newId); renderSidebarStats(); }
+        if (location.hash === '#/plan') route();
         window.UI.closeModal();
         openLocationManager();
       },
@@ -280,6 +283,7 @@ python3 -m http.server 8000</pre>
 
   function route() {
     const hash = location.hash || '#/';
+    if (hash === '#/plan') { renderPlanView(); return; }
     if (hash === '#/coverage') { renderCoverageView(); return; }
     if (hash === '#/dashboard') { renderDashboardView(); return; }
     if (hash === '#/landscapes') { renderLandscapesView(); return; }
@@ -290,6 +294,22 @@ python3 -m http.server 8000</pre>
     } else {
       renderCatalogView();
     }
+  }
+
+  function renderPlanView() {
+    window.PlannerView.render(document.getElementById('app-root'), {
+      allObjects,
+      photosByObject,
+      onOpenObject: (id) => { location.hash = `#/object/${encodeURIComponent(id)}`; },
+      onAddSuggestion: async (s) => {
+        await window.DB.upsertObject(Object.assign({}, s, { custom: true }));
+        await refreshData();
+        renderPlanView();
+        if (syncReady()) triggerSync({ interactive: false }); // leva o alvo novo pros outros aparelhos
+      },
+      onManageLocations: () => openLocationManager(),
+      onLocationChanged: () => renderSidebarStats(),
+    });
   }
 
   function renderLandscapesView() {
@@ -549,6 +569,7 @@ python3 -m http.server 8000</pre>
       if (lastAtlasRanked) renderAtlasPanel(lastAtlasRanked);
     });
 
+    document.getElementById('btn-view-plan').addEventListener('click', () => { location.hash = '#/plan'; });
     document.getElementById('btn-view-coverage').addEventListener('click', () => { location.hash = '#/coverage'; });
     document.getElementById('btn-view-dashboard').addEventListener('click', () => { location.hash = '#/dashboard'; });
     document.getElementById('btn-view-landscapes').addEventListener('click', () => { location.hash = '#/landscapes'; });

@@ -1,0 +1,422 @@
+/**
+ * PlannerView - tela "Plano da noite" (rota #/plan).
+ * Toda a astronomia fica em planner.js; aqui só estado da tela e HTML.
+ */
+window.PlannerView = (function () {
+  const TYPE_LABEL = { nebulosa: 'Nebulosa', galaxia: 'Galáxia', aglomerado: 'Aglomerado', planeta: 'Planeta', paisagem: 'Paisagem', outro: 'Outro' };
+  const VERDICT = {
+    otimo: { label: 'Ótimo', cls: 'pv-v--otimo' },
+    bom: { label: 'Bom', cls: 'pv-v--bom' },
+    possivel: { label: 'Possível', cls: 'pv-v--possivel' },
+    baixo: { label: 'Baixo demais', cls: 'pv-v--baixo' },
+    nao: { label: 'Não sobe', cls: 'pv-v--nao' },
+  };
+  const WEATHER = {
+    limpo: { label: 'Céu limpo', icon: '✨' },
+    parcial: { label: 'Parcialmente nublado', icon: '⛅' },
+    nublado: { label: 'Nublado', icon: '☁️' },
+  };
+
+  // estado da tela (sobrevive a re-renderizações, não a recarregar a página)
+  const state = {
+    dayOffset: 0,
+    gps: null,          // { lat, lon } da posição atual, se o usuário pediu
+    useGps: false,
+    minAlt: Number(localStorage.getItem('s30-plan-minalt')) || 30,
+    type: 'all',
+    showLow: false,
+    showSuggestions: true,
+  };
+  let forecastToken = 0;
+
+  function esc(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  }
+
+  function hhmm(d) {
+    return d ? d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—';
+  }
+
+  function duration(min) {
+    const h = Math.floor(min / 60);
+    const m = Math.round(min % 60);
+    return h ? `${h}h${m ? String(m).padStart(2, '0') : ''}` : `${m} min`;
+  }
+
+  function selectedDay() {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + state.dayOffset);
+    return d;
+  }
+
+  function currentPlace() {
+    if (state.useGps && state.gps) return { name: 'Minha posição', lat: state.gps.lat, lon: state.gps.lon, gps: true };
+    const active = window.Locations.getActive();
+    if (active) return active;
+    const first = window.Locations.getAll()[0];
+    if (first) window.Locations.setActive(first.id); // tem local salvo mas nenhum ativo: usa o primeiro
+    return first || null;
+  }
+
+  /**
+   * @param {HTMLElement} root
+   * @param {{allObjects, photosByObject, onOpenObject, onAddSuggestion, onManageLocations}} ctx
+   */
+  function render(root, ctx) {
+    if (!window.Planner || !window.Planner.isReady()) {
+      root.innerHTML = shell(`<div class="panel"><p class="panel__note">A biblioteca de astronomia não carregou. Ela é baixada no primeiro acesso com internet e depois fica guardada pra usar offline — conecte e recarregue a página.</p></div>`);
+      wireBack(root);
+      return;
+    }
+
+    const place = currentPlace();
+    if (!place) {
+      root.innerHTML = shell(`
+        ${controlsHtml(null)}
+        <div class="panel">
+          <div class="panel__title">De onde você vai fotografar?</div>
+          <p class="panel__note">O plano depende da latitude. Cadastre um local (casa, sítio…) ou use a posição do aparelho.</p>
+          <div class="pv-actions">
+            <button class="btn-primary" data-pv="gps">📍 Usar minha posição</button>
+            <button class="btn-secondary" data-pv="locations">Gerenciar locais</button>
+          </div>
+        </div>`);
+      wire(root, ctx, null, []);
+      return;
+    }
+
+    const day = selectedDay();
+    const night = window.Planner.computeNight(day, place.lat, place.lon);
+    if (night.error) {
+      root.innerHTML = shell(`${controlsHtml(place)}<div class="panel"><p class="panel__note">${esc(night.error)}</p></div>`);
+      wire(root, ctx, place, []);
+      return;
+    }
+
+    const catalogIds = new Set(ctx.allObjects.map((o) => o.id));
+    const candidates = ctx.allObjects
+      .filter((o) => o.type !== 'paisagem' && window.Planner.hasCoords(o))
+      .concat(state.showSuggestions ? window.Planner.SUGGESTIONS.filter((s) => !catalogIds.has(s.id)) : []);
+    const noCoords = ctx.allObjects.filter((o) => o.type !== 'paisagem' && !window.Planner.hasCoords(o));
+
+    const evals = candidates
+      .map((o) => window.Planner.evaluateTarget(o, night, state.minAlt))
+      .filter(Boolean)
+      .map((e) => Object.assign(e, { inCatalog: catalogIds.has(e.obj.id), progress: progressOf(e.obj, ctx.photosByObject) }))
+      .sort((a, b) => b.score - a.score);
+
+    const planIds = window.Planner.getPlan(day);
+    const planned = planIds.map((id) => evals.find((e) => e.obj.id === id)).filter(Boolean);
+    const schedule = window.Planner.buildSchedule(planned, night);
+
+    const typed = evals.filter((e) => state.type === 'all' || e.obj.type === state.type);
+    const visible = typed.filter((e) => state.showLow || (e.verdict !== 'baixo' && e.verdict !== 'nao'));
+    const hidden = typed.length - visible.length;
+
+    root.innerHTML = shell(`
+      ${controlsHtml(place)}
+      ${nightHtml(night)}
+      ${scheduleHtml(schedule, night)}
+      <div class="panel">
+        <div class="panel__title">Alvos da noite <span class="pv-muted">· acima de ${state.minAlt}° no escuro</span></div>
+        <div class="pv-filters">
+          ${['all', 'nebulosa', 'galaxia', 'aglomerado', 'planeta'].map((t) => `<button class="chip ${state.type === t ? 'is-active' : ''}" data-pv-type="${t}">${t === 'all' ? 'Todos' : TYPE_LABEL[t]}</button>`).join('')}
+          <label class="pv-check"><input type="checkbox" data-pv="suggestions" ${state.showSuggestions ? 'checked' : ''}> Sugestões do céu austral</label>
+        </div>
+        <div class="pv-list">
+          ${visible.map((e) => targetRowHtml(e, night, planIds.includes(e.obj.id))).join('') || '<p class="panel__note">Nenhum alvo deste tipo sobe o bastante nesta noite.</p>'}
+        </div>
+        ${hidden ? `<button class="btn-secondary pv-more" data-pv="showlow">${state.showLow ? 'Esconder' : 'Mostrar'} os ${hidden} que ficam baixos ou abaixo do horizonte</button>` : ''}
+        ${noCoords.length ? `<p class="panel__note">${noCoords.length} alvo(s) do seu catálogo sem coordenadas não entram no plano: ${noCoords.slice(0, 6).map((o) => esc(o.commonName)).join(', ')}${noCoords.length > 6 ? '…' : ''}.</p>` : ''}
+      </div>
+    `);
+
+    wire(root, ctx, place, evals, day);
+    loadForecast(root, place, night);
+  }
+
+  function shell(inner) {
+    return `
+      <div class="detail-view planner-view">
+        <button class="detail-back" id="btn-back">← Voltar ao catálogo</button>
+        <h1 class="detail-title__name" style="margin-bottom:14px;">🔭 Plano da noite</h1>
+        ${inner}
+      </div>`;
+  }
+
+  function controlsHtml(place) {
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const label = i === 0 ? 'Hoje' : i === 1 ? 'Amanhã' : d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit' });
+      days.push(`<button class="chip ${state.dayOffset === i ? 'is-active' : ''}" data-pv-day="${i}">${esc(label)}</button>`);
+    }
+    const locations = window.Locations.getAll();
+    const activeId = window.Locations.getActiveId();
+    return `
+      <div class="pv-controls">
+        <div class="pv-days">${days.join('')}</div>
+        <div class="pv-row">
+          <select class="search-input pv-select" data-pv="place">
+            ${locations.map((l) => `<option value="${esc(l.id)}" ${!state.useGps && l.id === activeId ? 'selected' : ''}>📍 ${esc(l.name)}</option>`).join('')}
+            ${!locations.length ? '<option value="" selected>Nenhum local salvo</option>' : ''}
+            <option value="__gps" ${state.useGps ? 'selected' : ''}>🛰 Minha posição agora (GPS)</option>
+          </select>
+          <select class="search-input pv-select pv-select--small" data-pv="minalt" title="Altitude mínima">
+            ${[20, 25, 30, 40].map((a) => `<option value="${a}" ${state.minAlt === a ? 'selected' : ''}>mín. ${a}°</option>`).join('')}
+          </select>
+        </div>
+        ${place && place.gps ? `<div class="pv-gps-note">Posição: ${place.lat.toFixed(3)}°, ${place.lon.toFixed(3)}° <button class="btn-secondary pv-inline" data-pv="savegps">Salvar como local</button></div>` : ''}
+      </div>`;
+  }
+
+  function nightHtml(night) {
+    const m = night.moon;
+    const moonLine = m.illumination < 5
+      ? 'Lua nova — céu escuro a noite toda'
+      : `${m.phaseName}, ${m.illumination}% iluminada` +
+        (m.rise ? ` · nasce ${hhmm(m.rise)}` : '') + (m.set ? ` · se põe ${hhmm(m.set)}` : '') +
+        (!m.rise && !m.set ? (m.upAtStart ? ' · no céu a noite toda' : ' · abaixo do horizonte a noite toda') : '');
+    const darkLabel = night.darkKind === 'astronomical' ? 'Noite astronômica' : night.darkKind === 'nautical' ? 'Escuro (náutico — não fica 100% escuro)' : 'Sem noite escura';
+    return `
+      <div class="panel pv-night">
+        <div class="pv-night__grid">
+          <div class="pv-stat"><span class="pv-stat__label">Pôr do sol</span><span class="pv-stat__value">${hhmm(night.sunset)}</span></div>
+          <div class="pv-stat pv-stat--main"><span class="pv-stat__label">${darkLabel}</span><span class="pv-stat__value">${hhmm(night.darkStart)} → ${hhmm(night.darkEnd)}</span><span class="pv-stat__sub">${duration(night.darkMinutes)} de escuro</span></div>
+          <div class="pv-stat"><span class="pv-stat__label">Nascer do sol</span><span class="pv-stat__value">${hhmm(night.sunrise)}</span></div>
+          <div class="pv-stat"><span class="pv-stat__label">Escuro sem Lua</span><span class="pv-stat__value">${duration(m.freeDarkMinutes)}</span></div>
+        </div>
+        <div class="pv-moon">${moonIcon(m)} ${esc(moonLine)}</div>
+        <div id="pv-weather" class="pv-weather"><span class="pv-muted">Buscando previsão de nuvens…</span></div>
+      </div>`;
+  }
+
+  function moonIcon(m) {
+    if (m.illumination < 5) return '🌑';
+    if (m.illumination > 95) return '🌕';
+    if (m.illumination < 40) return m.waxing ? '🌒' : '🌘';
+    if (m.illumination < 60) return m.waxing ? '🌓' : '🌗';
+    return m.waxing ? '🌔' : '🌖';
+  }
+
+  function weatherHtml(fc) {
+    if (!fc) return '<span class="pv-muted">Previsão de nuvens só vai até ~16 dias à frente.</span>';
+    const w = WEATHER[fc.verdict];
+    const cells = fc.hours.map((h) => {
+      const c = h.cloud == null ? 0 : h.cloud;
+      const tone = c < 20 ? 'clear' : c < 50 ? 'part' : 'cloud';
+      return `<div class="pv-hour pv-hour--${tone}" title="${hhmm(h.date)} · nuvens ${c}% (baixas ${h.low}%, médias ${h.mid}%, altas ${h.high}%) · chuva ${h.rain}% · umidade ${h.humidity}%">
+        <span class="pv-hour__pct">${c}%</span><span class="pv-hour__time">${h.date.getHours()}h</span></div>`;
+    }).join('');
+    const notes = [];
+    if (fc.rainMax >= 40) notes.push(`🌧 chance de chuva até ${fc.rainMax}%`);
+    if (fc.dewRisk) notes.push('💧 risco de orvalho na lente');
+    if (fc.windMax >= 25) notes.push(`💨 vento até ${fc.windMax} km/h`);
+    if (fc.stale) notes.push('previsão guardada (sem internet agora)');
+    return `
+      <div class="pv-weather__head"><strong>${w.icon} ${w.label}</strong> <span class="pv-muted">· ${fc.cloud}% de nuvens em média no escuro · ${fc.clearHours}h com céu aberto</span></div>
+      <div class="pv-hours">${cells}</div>
+      ${notes.length ? `<div class="pv-weather__notes">${notes.join(' · ')}</div>` : ''}
+      <div class="pv-credit">Previsão: Open-Meteo</div>`;
+  }
+
+  async function loadForecast(root, place, night) {
+    const token = ++forecastToken;
+    const el = () => root.querySelector('#pv-weather');
+    if (navigator.onLine === false && !localStorage.getItem('s30-forecast-cache')) {
+      if (el()) el().innerHTML = '<span class="pv-muted">Sem internet — previsão de nuvens indisponível.</span>';
+      return;
+    }
+    try {
+      const hourly = await window.Planner.fetchForecast(place.lat, place.lon);
+      if (token !== forecastToken || !el()) return;
+      el().innerHTML = weatherHtml(window.Planner.forecastForNight(hourly, night));
+    } catch (e) {
+      if (token !== forecastToken || !el()) return;
+      el().innerHTML = '<span class="pv-muted">Não consegui buscar a previsão de nuvens agora.</span>';
+    }
+  }
+
+  function scheduleHtml(schedule, night) {
+    if (!schedule.length) {
+      return `<div class="panel pv-schedule"><div class="panel__title">Roteiro da noite</div>
+        <p class="panel__note">Marque ☆ nos alvos abaixo e o app monta a ordem: começa pelo que se põe primeiro e divide o tempo de escuro entre eles.</p></div>`;
+    }
+    const total = night.darkEnd - night.darkStart;
+    const pos = (d) => Math.max(0, Math.min(100, ((d - night.darkStart) / total) * 100));
+    return `
+      <div class="panel pv-schedule">
+        <div class="panel__title">Roteiro da noite</div>
+        <div class="pv-timeline">
+          ${schedule.filter((s) => s.start).map((s, i) => `<div class="pv-timeline__block pv-tl-${i % 5}" style="left:${pos(s.start)}%;width:${Math.max(1.5, pos(s.end) - pos(s.start))}%" title="${esc(s.eval.obj.commonName)} ${hhmm(s.start)}–${hhmm(s.end)}"></div>`).join('')}
+        </div>
+        <div class="pv-timeline__axis"><span>${hhmm(night.darkStart)}</span><span>${hhmm(night.darkEnd)}</span></div>
+        <ol class="pv-steps">
+          ${schedule.map((s, i) => `
+            <li class="pv-step">
+              <span class="pv-step__dot ${s.start ? 'pv-tl-' + (i % 5) : ''}"></span>
+              <span class="pv-step__time">${s.start ? `${hhmm(s.start)} – ${hhmm(s.end)}` : 'sem horário'}</span>
+              <span class="pv-step__name">${esc(s.eval.obj.commonName)}</span>
+              <span class="pv-step__dur">${s.start ? duration(s.minutes) : 'não fica acima do mínimo no escuro'}</span>
+              <button class="pv-icon" data-pv-plan="${esc(s.eval.obj.id)}" title="Tirar do plano">✕</button>
+            </li>`).join('')}
+        </ol>
+      </div>`;
+  }
+
+  function sparkline(e, night) {
+    const W = 150; const H = 38;
+    const n = night.samples.length - 1 || 1;
+    const x = (i) => (i / n) * W;
+    const y = (alt) => H - (Math.max(0, alt) / 90) * H;
+    const darkA = night.samples.findIndex((s) => s.dark);
+    let darkB = -1;
+    night.samples.forEach((s, i) => { if (s.dark) darkB = i; });
+    const path = e.alts.map((a, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(a).toFixed(1)}`).join(' ');
+    const moonSegs = [];
+    let segStart = null;
+    night.samples.forEach((s, i) => {
+      const up = s.moonAlt > 0 && night.moon.illumination >= 5;
+      if (up && segStart == null) segStart = i;
+      if ((!up || i === n) && segStart != null) { moonSegs.push([segStart, up ? i : i - 1]); segStart = null; }
+    });
+    return `<svg class="pv-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      ${darkA >= 0 ? `<rect x="${x(darkA)}" y="0" width="${x(darkB) - x(darkA)}" height="${H}" class="pv-spark__dark"/>` : ''}
+      <line x1="0" x2="${W}" y1="${y(state.minAlt)}" y2="${y(state.minAlt)}" class="pv-spark__min"/>
+      ${moonSegs.map(([a, b]) => `<line x1="${x(a)}" x2="${x(b)}" y1="${H - 1}" y2="${H - 1}" class="pv-spark__moon"/>`).join('')}
+      <path d="${path}" class="pv-spark__line"/>
+    </svg>`;
+  }
+
+  function progressOf(obj, photosByObject) {
+    const photos = (photosByObject[obj.id] || []).filter((p) => !p.isDetail);
+    const seconds = photos.reduce((a, p) => a + (p.exposureSeconds || 0), 0);
+    const target = window.Catalog.getExposureTarget(obj);
+    return { sessions: photos.length, minutes: Math.round(seconds / 60), targetMinutes: target.targetMinutes };
+  }
+
+  function targetRowHtml(e, night, inPlan) {
+    const v = VERDICT[e.verdict];
+    const o = e.obj;
+    const facts = [];
+    if (e.isPlanet) facts.push(`máx. ${e.maxAlt}° às ${hhmm(e.maxAt)}`);
+    else if (e.usableMinutes) facts.push(`${hhmm(e.firstUsable)}–${hhmm(new Date(Math.min(night.darkEnd.getTime(), e.lastUsable.getTime() + window.Planner.STEP_MIN * 60e3)))} · ${duration(e.usableMinutes)}`, `máx. ${e.maxAlt}°`);
+    else facts.push(`máx. ${e.maxAlt}°`);
+    if (e.moonSep != null && night.moon.illumination >= 15) facts.push(`Lua a ${e.moonSep}°${e.moonImpact > 0.3 ? ' ⚠' : ''}`);
+    const p = e.progress;
+    let progress = '';
+    if (e.inCatalog && p.sessions) {
+      progress = p.targetMinutes
+        ? `${p.minutes}/${p.targetMinutes} min ${p.minutes >= p.targetMinutes ? '✓' : ''}`
+        : `${p.sessions} ${p.sessions === 1 ? 'sessão' : 'sessões'}`;
+    } else if (e.inCatalog) progress = 'nunca fotografado';
+    return `
+      <div class="pv-target ${inPlan ? 'is-planned' : ''}">
+        <button class="pv-star" data-pv-plan="${esc(o.id)}" title="${inPlan ? 'Tirar do plano' : 'Pôr no plano'}">${inPlan ? '★' : '☆'}</button>
+        <div class="pv-target__main" ${e.inCatalog ? `data-pv-open="${esc(o.id)}"` : ''}>
+          <div class="pv-target__name">${esc(o.commonName)} <span class="pv-muted">${o.catalog && o.catalog !== '—' && !String(o.commonName).includes(o.catalog) ? esc(o.catalog) + ' · ' : ''}${TYPE_LABEL[o.type] || ''}</span></div>
+          <div class="pv-target__facts">${facts.map(esc).join(' · ')}</div>
+          ${progress ? `<div class="pv-target__progress">${esc(progress)}</div>` : ''}
+        </div>
+        ${sparkline(e, night)}
+        <div class="pv-target__side">
+          <span class="pv-v ${v.cls}">${v.label}</span>
+          ${e.inCatalog ? '' : `<button class="btn-secondary pv-inline" data-pv-add="${esc(o.id)}">+ catálogo</button>`}
+        </div>
+      </div>`;
+  }
+
+  function wireBack(root) {
+    const b = root.querySelector('#btn-back');
+    if (b) b.addEventListener('click', () => { location.hash = '#/'; });
+  }
+
+  function wire(root, ctx, place, evals, day) {
+    wireBack(root);
+    const rerender = () => render(root, ctx);
+
+    root.querySelectorAll('[data-pv-day]').forEach((b) => b.addEventListener('click', () => {
+      state.dayOffset = Number(b.dataset.pvDay);
+      rerender();
+    }));
+    root.querySelectorAll('[data-pv-type]').forEach((b) => b.addEventListener('click', () => {
+      state.type = b.dataset.pvType;
+      rerender();
+    }));
+
+    const placeSel = root.querySelector('[data-pv="place"]');
+    if (placeSel) placeSel.addEventListener('change', () => {
+      if (placeSel.value === '__gps') { askGps(rerender); return; }
+      if (!placeSel.value) return;
+      state.useGps = false;
+      window.Locations.setActive(placeSel.value);
+      if (ctx.onLocationChanged) ctx.onLocationChanged();
+      rerender();
+    });
+
+    const minAlt = root.querySelector('[data-pv="minalt"]');
+    if (minAlt) minAlt.addEventListener('change', () => {
+      state.minAlt = Number(minAlt.value);
+      localStorage.setItem('s30-plan-minalt', String(state.minAlt));
+      rerender();
+    });
+
+    const gpsBtn = root.querySelector('[data-pv="gps"]');
+    if (gpsBtn) gpsBtn.addEventListener('click', () => askGps(rerender));
+    const locBtn = root.querySelector('[data-pv="locations"]');
+    if (locBtn) locBtn.addEventListener('click', () => ctx.onManageLocations());
+
+    const saveGps = root.querySelector('[data-pv="savegps"]');
+    if (saveGps) saveGps.addEventListener('click', () => {
+      const name = prompt('Nome do local (ex.: Sítio, Casa da praia):');
+      if (!name || !name.trim()) return;
+      const id = window.Locations.add({ name, lat: state.gps.lat, lon: state.gps.lon });
+      window.Locations.setActive(id);
+      state.useGps = false;
+      if (ctx.onLocationChanged) ctx.onLocationChanged();
+      rerender();
+    });
+
+    const sug = root.querySelector('[data-pv="suggestions"]');
+    if (sug) sug.addEventListener('change', () => { state.showSuggestions = sug.checked; rerender(); });
+    const low = root.querySelector('[data-pv="showlow"]');
+    if (low) low.addEventListener('click', () => { state.showLow = !state.showLow; rerender(); });
+
+    root.querySelectorAll('[data-pv-plan]').forEach((b) => b.addEventListener('click', () => {
+      const id = b.dataset.pvPlan;
+      const ids = window.Planner.getPlan(day);
+      const next = ids.includes(id) ? ids.filter((x) => x !== id) : ids.concat(id);
+      window.Planner.setPlan(day, next);
+      rerender();
+    }));
+
+    root.querySelectorAll('[data-pv-open]').forEach((el) => el.addEventListener('click', () => ctx.onOpenObject(el.dataset.pvOpen)));
+
+    root.querySelectorAll('[data-pv-add]').forEach((b) => b.addEventListener('click', async () => {
+      const s = window.Planner.SUGGESTIONS.find((x) => x.id === b.dataset.pvAdd);
+      if (!s) return;
+      b.disabled = true;
+      await ctx.onAddSuggestion(s); // o app redesenha a tela com o catálogo atualizado
+    }));
+  }
+
+  function askGps(rerender) {
+    if (!navigator.geolocation) { alert('Este aparelho não informa a posição.'); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        state.gps = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        state.useGps = true;
+        rerender();
+      },
+      (err) => {
+        alert(err.code === 1 ? 'Permissão de localização negada. Libere nas configurações do navegador ou cadastre o local à mão.' : 'Não consegui pegar a posição agora.');
+        rerender();
+      },
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 }
+    );
+  }
+
+  return { render };
+})();
