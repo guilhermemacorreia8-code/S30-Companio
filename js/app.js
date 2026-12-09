@@ -293,6 +293,9 @@ python3 -m http.server 8000</pre>
       const landscapeIds = new Set(allObjects.filter((o) => o.type === 'paisagem').map((o) => o.id));
       window.MilkyWay.setPhotos(photos.filter((p) => landscapeIds.has(p.objectId) && !p.isDetail));
     }
+    if (window.MoonView) {
+      window.MoonView.setPhotos(photos.filter((p) => p.objectId === 'LUA' && !p.isDetail));
+    }
     renderSidebarStats();
   }
 
@@ -306,6 +309,9 @@ python3 -m http.server 8000</pre>
     if (hash === '#/landscapes') { renderLandscapesView(); return; }
     const mw = hash.match(/^#\/mw\/(\d+)$/);
     if (mw) { renderMilkyWayPhoto(Number(mw[1])); return; }
+    if (hash === '#/moon' || hash === '#/object/LUA') { if (hash !== '#/moon') history.replaceState(null, '', '#/moon'); renderMoonView(); return; }
+    const mn = hash.match(/^#\/lua\/(\d+)$/);
+    if (mn) { renderMoonPhoto(Number(mn[1])); return; }
     if (hash === '#/skymap') { renderSkymapView(); return; }
     const match = hash.match(/^#\/object\/(.+)$/);
     if (match) {
@@ -385,6 +391,44 @@ python3 -m http.server 8000</pre>
         if (window.Sync) window.Sync.deletePhoto(photo);
         await refreshData();
         location.hash = '#/landscapes';
+      },
+    });
+  }
+
+  function renderMoonView() {
+    window.MoonView.renderHome(document.getElementById('app-root'), {
+      onOpenPhoto: (id) => { location.hash = '#/lua/' + id; },
+      onAddPhoto: () => triggerFilePick('LUA'),
+    });
+  }
+
+  function renderMoonPhoto(photoId) {
+    const photo = Object.values(photosByObject).flat().find((p) => p.id === photoId);
+    if (!photo) { location.hash = '#/moon'; return; }
+    window.MoonView.renderPhoto(document.getElementById('app-root'), photo, {
+      onUpdate: async (fields, opts) => {
+        await window.DB.updatePhoto(photoId, fields);
+        pushPhotoInBackground(photoId);
+        Object.assign(photo, fields);
+        if (!opts || !opts.silent) { await refreshData(); renderMoonPhoto(photoId); }
+      },
+      onEdit: () => {
+        window.UI.openEditPhotoForm({
+          photo,
+          objectsList: allObjects,
+          onSubmit: async (id, fields) => {
+            await window.DB.updatePhoto(id, fields);
+            pushPhotoInBackground(id);
+            await refreshData();
+            route();
+          },
+        });
+      },
+      onDelete: async () => {
+        await window.DB.deletePhoto(photo.id);
+        if (window.Sync) window.Sync.deletePhoto(photo);
+        await refreshData();
+        location.hash = '#/moon';
       },
     });
   }
@@ -641,6 +685,7 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-view-coverage').addEventListener('click', () => { location.hash = '#/coverage'; });
     document.getElementById('btn-view-dashboard').addEventListener('click', () => { location.hash = '#/dashboard'; });
     document.getElementById('btn-view-landscapes').addEventListener('click', () => { location.hash = '#/landscapes'; });
+    document.getElementById('btn-view-moon').addEventListener('click', () => { location.hash = '#/moon'; });
     document.getElementById('btn-view-skymap').addEventListener('click', () => { location.hash = '#/skymap'; });
 
     document.getElementById('btn-backup').addEventListener('click', handleBackup);
@@ -762,7 +807,7 @@ python3 -m http.server 8000</pre>
         pushPhotoInBackground(photoId);
         await refreshData();
         const savedObj = allObjects.find((o) => o.id === objectId);
-        location.hash = savedObj && savedObj.type === 'paisagem' ? '#/mw/' + photoId : `#/object/${encodeURIComponent(objectId)}`;
+        location.hash = savedObj && savedObj.type === 'paisagem' ? '#/mw/' + photoId : objectId === 'LUA' ? '#/lua/' + photoId : `#/object/${encodeURIComponent(objectId)}`;
         route();
       },
       onCancel: () => {},
