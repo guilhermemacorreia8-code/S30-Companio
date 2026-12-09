@@ -1795,3 +1795,6 @@ a { color: var(--accent-ion); text-decoration: none; }
 .mw-stat small { font-size: 12px; font-weight: 400; color: var(--ink-dim); }
 .chip--main { font-size: 14px; }
 .chip--main + .sidebar-section-label { margin-top: 14px; }
+
+/* item do menu da página aberta */
+.chip.is-current { border-color: var(--accent-copper); color: var(--accent-copper); background: rgba(232,147,90,.08); }

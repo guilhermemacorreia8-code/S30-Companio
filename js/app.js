@@ -316,7 +316,34 @@ python3 -m http.server 8000</pre>
   const SUN_ROUTE = /^#\/sol\/(\d+)$/;
 
   /** Uma página com erro não derruba o app: mostra o aviso só nela. */
+  /** Destaca no menu a seção da página aberta (fichas contam como a seção delas). */
+  function highlightMenu(hash) {
+    let id = null;
+    if (hash === '#/plan' || hash === '#/viewpoints') id = 'btn-view-plan';
+    else if (hash === '#/coverage') id = 'btn-view-coverage';
+    else if (hash === '#/dashboard') id = 'btn-view-dashboard';
+    else if (hash === '#/skymap') id = 'btn-view-skymap';
+    else if (hash === '#/landscapes' || /^#\/mw\//.test(hash)) id = 'btn-view-landscapes';
+    else if (hash === '#/moon' || /^#\/lua\//.test(hash) || hash === '#/object/LUA') id = 'btn-view-moon';
+    else if (hash === '#/sun' || /^#\/sol\//.test(hash) || hash === '#/object/SOL') id = 'btn-view-sun';
+    else if (hash === '#/deep') id = 'btn-view-deep';
+    else {
+      const m = hash.match(/^#\/object\/(.+)$/);
+      if (m) {
+        const o = allObjects.find((x) => x.id === decodeURIComponent(m[1]));
+        if (o && o.type === 'paisagem') id = 'btn-view-landscapes';
+        else if (o && o.type !== 'planeta') id = 'btn-view-deep';
+      }
+    }
+    document.querySelectorAll('.chip[id^="btn-view-"]').forEach((b) => {
+      const on = b.id === id;
+      b.classList.toggle('is-current', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+  }
+
   function route() {
+    try { highlightMenu(location.hash || '#/'); } catch (e) { /* destaque é só visual */ }
     try {
       routeView();
     } catch (err) {
