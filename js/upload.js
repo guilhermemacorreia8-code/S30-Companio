@@ -25,7 +25,7 @@ window.Upload = (function () {
     });
   }
 
-  async function makeThumbnail(blob, maxSide) {
+  async function resizeToJpeg(blob, maxSide, quality) {
     const url = URL.createObjectURL(blob);
     try {
       const img = await loadImage(url);
@@ -34,10 +34,26 @@ window.Upload = (function () {
       canvas.width = Math.round(img.width * scale);
       canvas.height = Math.round(img.height * scale);
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      return await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
+      const out = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (!out) throw new Error('canvas.toBlob falhou');
+      return out;
     } finally {
       URL.revokeObjectURL(url);
     }
+  }
+
+  function makeThumbnail(blob, maxSide) {
+    return resizeToJpeg(blob, maxSide || 480, 0.72);
+  }
+
+  // versão que vai pra nuvem: lado maior até 2048px, JPEG de alta qualidade.
+  // Se o arquivo já é um JPEG pequeno o bastante, manda como está.
+  const CLOUD_MAX_SIDE = 2048;
+  const CLOUD_QUALITY = 0.88;
+  async function makeCompressed(blob) {
+    const compressed = await resizeToJpeg(blob, CLOUD_MAX_SIDE, CLOUD_QUALITY);
+    if (blob.type === 'image/jpeg' && blob.size <= compressed.size) return blob;
+    return compressed;
   }
 
   async function savePhoto(file, exif, formData) {
@@ -93,6 +109,10 @@ window.Upload = (function () {
       filterUsed: formData.filterUsed || null,
       dither: !!formData.dither,
       captureSoftware: formData.captureSoftware || null,
+      // paisagem / Via Láctea (antes eram coletados no formulário mas não gravados)
+      compositionType: formData.compositionType || null,
+      focalLength: formData.focalLength || null,
+      panelCount: formData.panelCount || null,
       location: formData.location || null,
       notes: formData.notes || '',
       exifRaw: exif || null,
@@ -131,5 +151,5 @@ window.Upload = (function () {
     });
   }
 
-  return { extractExif, savePhoto, saveSession, setupDropZone };
+  return { extractExif, savePhoto, saveSession, setupDropZone, makeThumbnail, makeCompressed };
 })();

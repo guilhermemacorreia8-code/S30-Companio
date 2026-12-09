@@ -1,65 +1,120 @@
 // sw.js — Service Worker do S30 Cosmic Companion
-// Cacheia todo o shell do app na instalação; serve offline depois.
-// Muda CACHE_NAME pra forçar atualização quando deploy novo.
+//
+// Estratégia:
+// - Arquivos do próprio app (HTML/JS/CSS/ícones): REDE PRIMEIRO, com limite de 4s.
+//   Online você sempre recebe a versão nova (não precisa mais lembrar de mudar
+//   CACHE_NAME a cada deploy); offline / sinal fraco cai no cache.
+// - Bibliotecas de CDN e fontes (URLs com versão fixa): CACHE PRIMEIRO.
+// - APIs (Google Drive/login, Wikipédia) e qualquer coisa que não seja GET: passam direto.
+//
+// Mude CACHE_NAME só se mudar esta lista/estratégia.
 
-const CACHE_NAME = 's30-companion-v1';
+const CACHE_NAME = 's30-companion-v5';
 
-const SHELL = [
+const APP_SHELL = [
   './',
   './index.html',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png',
   './css/style.css',
-  './js/app.js',
-  './js/atlas.js',
-  './js/astro-events.js',
-  './js/catalog.js',
-  './js/constellation-data.js',
+  './js/config.js',
   './js/db.js',
+  './js/catalog.js',
   './js/exif.js',
-  './js/locations.js',
-  './js/moon.js',
-  './js/reference-catalog.js',
-  './js/sky-season.js',
-  './js/ui.js',
+  './js/tiff-decode.js',
   './js/upload.js',
+  './js/atlas.js',
   './js/wiki.js',
-  // fontes do Google — cacheia na primeira visita
+  './js/moon.js',
+  './js/sky-season.js',
+  './js/reference-catalog.js',
+  './js/constellation-data.js',
+  './js/astro-events.js',
+  './js/analysis.js',
+  './js/analysis.worker.js',
+  './js/ui.js',
+  './js/locations.js',
+  './js/sync.js',
+  './js/app.js',
+];
+
+// Mesmas URLs (com versão fixa) usadas no index.html
+const CDN_ASSETS = [
+  'https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js',
+  'https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.min.js',
   'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap',
 ];
 
+const NETWORK_TIMEOUT_MS = 4000;
+
 self.addEventListener('install', (e) => {
-  e.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL))
-  );
+  e.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(APP_SHELL);
+    // CDN: um item falhando não pode impedir a instalação
+    await Promise.all(CDN_ASSETS.map((url) =>
+      cache.add(new Request(url, { mode: 'cors' })).catch((err) => console.warn('[SW] não cacheou', url, err))
+    ));
+  })());
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener('fetch', (e) => {
-  // IndexedDB e APIs externas (Wikipedia) passam direto — só cacheia o shell
-  if (!e.request.url.startsWith('http')) return;
+function isCdnOrFont(url) {
+  return url.hostname === 'cdn.jsdelivr.net' ||
+    url.hostname === 'fonts.googleapis.com' ||
+    url.hostname === 'fonts.gstatic.com';
+}
 
-  e.respondWith(
-    caches.match(e.request).then(cached => {
-      if (cached) return cached;
-      return fetch(e.request).then(response => {
-        // cacheia fontes e outros recursos estáticos dinamicamente
-        if (response.ok && (e.request.url.includes('fonts.g') || e.request.url.includes('fonts.gstatic'))) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
-        }
-        return response;
-      }).catch(() => {
-        // offline e não está no cache — retorna index.html (SPA fallback)
-        if (e.request.mode === 'navigate') return caches.match('./index.html');
-      });
-    })
-  );
+async function networkFirst(request) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const response = await Promise.race([
+      fetch(request),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NETWORK_TIMEOUT_MS)),
+    ]);
+    if (response && response.ok) cache.put(request, response.clone());
+    return response;
+  } catch (err) {
+    const cached = await cache.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    if (request.mode === 'navigate') {
+      const shell = await cache.match('./index.html');
+      if (shell) return shell;
+    }
+    throw err;
+  }
+}
+
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response && (response.ok || response.type === 'opaque')) cache.put(request, response.clone());
+  return response;
+}
+
+self.addEventListener('fetch', (e) => {
+  const request = e.request;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try { url = new URL(request.url); } catch (err) { return; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  if (url.origin === self.location.origin) {
+    e.respondWith(networkFirst(request));
+  } else if (isCdnOrFont(url)) {
+    e.respondWith(cacheFirst(request));
+  }
+  // demais origens (Google Drive, login do Google, Wikipédia...) seguem direto pra rede
 });

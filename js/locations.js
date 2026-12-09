@@ -1,11 +1,15 @@
 /**
  * Locations - gerencia locais de observação (casa, Bocaina, etc.).
  * Dados pequenos (só texto + coords), usa localStorage diretamente.
- * O local ativo é usado pelo SkySeason e aparece na sidebar.
+ *
+ * A LISTA de locais sincroniza entre dispositivos (último a editar vence, pelo
+ * `updatedAt` da lista). O local ATIVO é por dispositivo — o celular pode estar
+ * em Bocaina enquanto o PC fica em casa.
  */
 window.Locations = (function () {
   const KEY_LIST = 's30-locations';
   const KEY_ACTIVE = 's30-location-active';
+  const KEY_UPDATED = 's30-locations-updatedAt';
 
   function getAll() {
     try { return JSON.parse(localStorage.getItem(KEY_LIST) || '[]'); } catch { return []; }
@@ -13,6 +17,19 @@ window.Locations = (function () {
 
   function save(locations) {
     localStorage.setItem(KEY_LIST, JSON.stringify(locations));
+    localStorage.setItem(KEY_UPDATED, new Date().toISOString());
+  }
+
+  function getUpdatedAt() {
+    return localStorage.getItem(KEY_UPDATED) || null;
+  }
+
+  /** Usado pelo sync: substitui a lista pela versão da nuvem, sem marcar como edição local. */
+  function replaceAll(locations, updatedAt) {
+    localStorage.setItem(KEY_LIST, JSON.stringify(locations || []));
+    if (updatedAt) localStorage.setItem(KEY_UPDATED, updatedAt);
+    const activeId = getActiveId();
+    if (activeId && !(locations || []).some((l) => l.id === activeId)) clearActive();
   }
 
   function add({ name, lat, lon }) {
@@ -47,5 +64,5 @@ window.Locations = (function () {
     return getAll().find((l) => l.id === id) || null;
   }
 
-  return { getAll, add, remove, getActive, setActive, clearActive };
+  return { getAll, add, remove, getActive, getActiveId, setActive, clearActive, getUpdatedAt, replaceAll };
 })();

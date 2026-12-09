@@ -416,7 +416,10 @@ window.UI = (function () {
     const now = new Date();
     const currentMonth = now.getMonth() + 1;
     const monthName = now.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-    const events = window.AstroEvents.getByMonth(currentMonth);
+    const currentYear = now.getFullYear();
+    const events = window.AstroEvents.getByMonth(currentMonth, currentYear);
+    // em nov/dez já mostra o ano seguinte também, pra dar pra planejar a virada
+    const calendarYears = currentMonth >= 11 ? [currentYear, currentYear + 1] : [currentYear];
     const upcoming = window.AstroEvents.getUpcoming(14); // próximos 14 dias
 
     root().innerHTML = `
@@ -452,18 +455,22 @@ window.UI = (function () {
             : '<p style="color:var(--ink-dim);font-size:13px;">Nenhum evento registrado para este mês.</p>'}
         </div>
 
+        ${calendarYears.map((y) => `
         <div class="panel">
-          <div class="panel__title">Calendário completo 2026</div>
-          ${renderEventsFullCalendar()}
-        </div>
+          <div class="panel__title">Calendário completo ${y}</div>
+          ${window.AstroEvents.hasCuratedYear(y) ? '' : `<p class="panel__note">Eclipses, oposições e cometas de ${y} ainda não foram cadastrados — por enquanto só chuvas de meteoros e estações.</p>`}
+          ${renderEventsFullCalendar(y)}
+        </div>`).join('')}
       </div>`;
   }
 
   function renderEventRow(e, showDate) {
     const icon = window.AstroEvents.TYPE_ICON[e.type] || '•';
     const label = window.AstroEvents.TYPE_LABEL[e.type] || e.type;
-    const d = new Date(e.date + 'T12:00:00');
-    const dateStr = d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
+    const d = window.AstroEvents.parseLocalDate(e.date);
+    const dateStr = d.toLocaleDateString('pt-BR', showDate && d.getFullYear() !== new Date().getFullYear()
+      ? { day: '2-digit', month: 'short', year: 'numeric' }
+      : { day: '2-digit', month: 'short' });
     return `
       <div class="event-row ${e.photogenic ? 'event-row--photogenic' : ''}">
         <span class="event-row__icon">${icon}</span>
@@ -475,13 +482,13 @@ window.UI = (function () {
       </div>`;
   }
 
-  function renderEventsFullCalendar() {
+  function renderEventsFullCalendar(year) {
     const months = Array.from({length: 12}, (_, i) => i + 1);
     return `<div class="events-months">
       ${months.map(m => {
-        const evts = window.AstroEvents.getByMonth(m);
+        const evts = window.AstroEvents.getByMonth(m, year);
         if (!evts.length) return '';
-        const mName = new Date(2026, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long' });
+        const mName = new Date(year, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long' });
         return `<div class="events-month">
           <div class="events-month__label">${mName}</div>
           ${evts.map(e => renderEventRow(e, true)).join('')}
@@ -531,7 +538,7 @@ window.UI = (function () {
               <div class="object-card__catalog">${escapeHtml(obj.catalog)}</div>
               <h3 class="object-card__name">${escapeHtml(obj.commonName)}</h3>
               <div class="object-card__stats">
-                <span>${photos.length} sessão${photos.length === 1 ? '' : 'ões'}</span>
+                <span>${photos.length} ${photos.length === 1 ? 'sessão' : 'sessões'}</span>
                 <span>${formatExposure(totalExposure)}</span>
               </div>
             </div>
@@ -995,6 +1002,8 @@ window.UI = (function () {
     };
   }
 
+  let compareWindowListeners = null;
+
   function wireCompare(photos) {
     const frame = document.getElementById('compare-frame');
     const handle = document.getElementById('compare-handle');
@@ -1009,25 +1018,30 @@ window.UI = (function () {
       frame.style.setProperty('--split', `${pct}%`);
     }
 
+    // ouvintes na window são removidos a cada nova renderização (antes acumulavam)
+    if (compareWindowListeners) compareWindowListeners.abort();
+    compareWindowListeners = new AbortController();
+    const signal = compareWindowListeners.signal;
+
     let dragging = false;
     handle.addEventListener('mousedown', () => (dragging = true));
-    window.addEventListener('mouseup', () => (dragging = false));
+    window.addEventListener('mouseup', () => (dragging = false), { signal });
     window.addEventListener('mousemove', (e) => {
       if (!dragging) return;
       const rect = frame.getBoundingClientRect();
       const pct = Math.min(100, Math.max(0, ((e.clientX - rect.left) / rect.width) * 100));
       setSplit(pct);
-    });
+    }, { signal });
     // touch
     handle.addEventListener('touchstart', () => (dragging = true));
-    window.addEventListener('touchend', () => (dragging = false));
+    window.addEventListener('touchend', () => (dragging = false), { signal });
     window.addEventListener('touchmove', (e) => {
       if (!dragging) return;
       const rect = frame.getBoundingClientRect();
       const x = e.touches[0].clientX;
       const pct = Math.min(100, Math.max(0, ((x - rect.left) / rect.width) * 100));
       setSplit(pct);
-    });
+    }, { signal });
 
     function findPhoto(id) {
       return photos.find((p) => String(p.id) === String(id));

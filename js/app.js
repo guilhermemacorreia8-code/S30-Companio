@@ -56,39 +56,107 @@ window.App = (function () {
     });
   }
 
+  function syncReady() {
+    return !!(window.Sync && window.Sync.isConfigured() && window.Sync.isLoggedIn() && navigator.onLine !== false);
+  }
+
+  // Sync automático: ao abrir, ao voltar pro app (aba/celular), ao voltar a internet
+  // e a cada 2 min com o app aberto. Assim uma foto enviada no celular aparece no PC sozinha.
+  const AUTO_SYNC_MIN_GAP_MS = 60 * 1000;
+  const AUTO_SYNC_PERIOD_MS = 2 * 60 * 1000;
+  let lastAutoSyncAt = 0;
+  let reconnectArmed = false;
+
   function initAuth() {
     renderAuthWidget();
-    window.Sync.onAuthChange(async (session) => {
+    if (!window.Sync || !window.Sync.isConfigured()) return;
+    window.Sync.onAuthChange((account, event) => {
       renderAuthWidget();
-      if (session) await triggerManualSync();
+      if (!account) return;
+      if (event === 'SIGNED_IN') lastAutoSyncAt = 0;
+      autoSync();
     });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoSync(); });
+    window.addEventListener('online', () => autoSync());
+    setInterval(() => { if (document.visibilityState === 'visible') autoSync(true); }, AUTO_SYNC_PERIOD_MS);
   }
+
+  function autoSync(periodic) {
+    if (!window.Sync || !window.Sync.isConnected()) return;
+    if (navigator.onLine === false) {
+      updateSyncStatus('Offline — sincroniza quando voltar a internet');
+      return;
+    }
+    if (!window.Sync.isLoggedIn()) {
+      // o acesso do Google dura ~1h; renovar exige um toque (o navegador só abre o popup num gesto)
+      armTapToReconnect();
+      return;
+    }
+    const gap = periodic ? AUTO_SYNC_PERIOD_MS - 5000 : AUTO_SYNC_MIN_GAP_MS;
+    if (Date.now() - lastAutoSyncAt < gap) return;
+    lastAutoSyncAt = Date.now();
+    triggerSync({ interactive: false });
+  }
+
+  /** No próximo toque em qualquer lugar do app, renova o acesso ao Drive e sincroniza. */
+  function armTapToReconnect() {
+    updateSyncStatus('Toque em qualquer lugar pra reconectar ao Drive');
+    if (reconnectArmed) return;
+    reconnectArmed = true;
+    const handler = (e) => {
+      if (e.target.closest('#btn-signout, #btn-sync, #btn-signin')) return; // esses botões já cuidam disso
+      document.removeEventListener('click', handler, true);
+      reconnectArmed = false;
+      if (!window.Sync.isConnected() || window.Sync.isLoggedIn()) return;
+      lastAutoSyncAt = Date.now();
+      triggerSync({ interactive: true });
+    };
+    document.addEventListener('click', handler, true);
+  }
+
+  /** Envia uma foto em segundo plano, se conectado. Se falhar, vai no próximo sync. */
+  function pushPhotoInBackground(photoId) {
+    if (!syncReady()) return;
+    window.Sync.uploadPhoto(photoId).catch((e) => console.warn('[Sync] envio adiado:', e));
+  }
+
+  const GOOGLE_ICON = '<svg width="14" height="14" viewBox="0 0 48 48" style="vertical-align:middle;margin-right:6px"><path fill="#4285F4" d="M43.6 20H24v8h11.3C33.6 33 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.7 1.1 7.8 2.9L37 9.7C33.4 6.5 28.9 4.5 24 4.5 12.7 4.5 3.5 13.7 3.5 25S12.7 45.5 24 45.5c11 0 20.5-8 20.5-20.5 0-1.4-.1-2.7-.4-4z"/><path fill="#34A853" d="M6.3 15.7l6.6 4.8C14.5 17 19 14 24 14c3 0 5.7 1.1 7.8 2.9L37 9.7C33.4 6.5 28.9 4.5 24 4.5c-7.7 0-14.3 4.6-17.7 11.2z"/><path fill="#FBBC05" d="M24 45.5c4.8 0 9.2-1.6 12.6-4.3l-5.8-4.9C28.9 37.9 26.6 38.5 24 38.5c-5.2 0-9.6-3.5-11.2-8.2l-6.5 5C9.6 41 16.3 45.5 24 45.5z"/><path fill="#EA4335" d="M43.6 20H24v8h11.3c-.8 2.3-2.3 4.3-4.3 5.8l5.8 4.9C40.3 35.3 44 30.7 44 25c0-1.4-.1-2.7-.4-4z"/></svg>';
 
   function renderAuthWidget() {
     const el = document.getElementById('sidebar-auth');
     if (!el) return;
-    const user = window.Sync.currentUser();
-    if (user) {
+    if (!window.Sync || !window.Sync.isConfigured()) {
+      el.innerHTML = `<div class="auth-widget"><div class="auth-widget__status">Sincronização com Google Drive não configurada — dados só neste dispositivo. Use o Backup.</div></div>`;
+      return;
+    }
+    const account = window.Sync.currentUser();
+    if (account) {
       el.innerHTML = `
         <div class="auth-widget auth-widget--in">
           <div class="auth-widget__info">
-            <span class="auth-widget__name">${escapeHtmlApp(user.user_metadata?.full_name || user.email)}</span>
+            <span class="auth-widget__name">${escapeHtmlApp(account.name || account.email)}</span>
+            <span class="auth-widget__status">Google Drive · ${escapeHtmlApp(account.email)}</span>
             <div id="sync-status" class="auth-widget__status">—</div>
           </div>
           <div class="auth-widget__btns">
-            <button class="btn-secondary auth-btn" id="btn-sync">⬆⬇ Sync</button>
-            <button class="btn-secondary auth-btn" id="btn-signout">Sair</button>
+            <button class="btn-secondary auth-btn" id="btn-sync">⬆⬇ Sincronizar</button>
+            <button class="btn-secondary auth-btn" id="btn-signout">Desconectar</button>
           </div>
         </div>`;
-      document.getElementById('btn-signout').addEventListener('click', () => window.Sync.signOut());
-      document.getElementById('btn-sync').addEventListener('click', () => triggerManualSync());
+      document.getElementById('btn-signout').addEventListener('click', () => {
+        if (confirm('Desconectar o Google Drive neste dispositivo? Suas fotos continuam aqui e no Drive.')) window.Sync.signOut();
+      });
+      // chamada direta no clique: se o token venceu, o popup do Google precisa nascer de um gesto do usuário
+      document.getElementById('btn-sync').addEventListener('click', () => triggerSync({ interactive: true }));
     } else {
-      el.innerHTML = `
-        <button class="btn-secondary auth-btn" id="btn-signin" style="width:100%;">
-          <svg width="14" height="14" viewBox="0 0 48 48" style="vertical-align:middle;margin-right:6px"><path fill="#4285F4" d="M43.6 20H24v8h11.3C33.6 33 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.7 1.1 7.8 2.9L37 9.7C33.4 6.5 28.9 4.5 24 4.5 12.7 4.5 3.5 13.7 3.5 25S12.7 45.5 24 45.5c11 0 20.5-8 20.5-20.5 0-1.4-.1-2.7-.4-4z"/><path fill="#34A853" d="M6.3 15.7l6.6 4.8C14.5 17 19 14 24 14c3 0 5.7 1.1 7.8 2.9L37 9.7C33.4 6.5 28.9 4.5 24 4.5c-7.7 0-14.3 4.6-17.7 11.2z"/><path fill="#FBBC05" d="M24 45.5c4.8 0 9.2-1.6 12.6-4.3l-5.8-4.9C28.9 37.9 26.6 38.5 24 38.5c-5.2 0-9.6-3.5-11.2-8.2l-6.5 5C9.6 41 16.3 45.5 24 45.5z"/><path fill="#EA4335" d="M43.6 20H24v8h11.3c-.8 2.3-2.3 4.3-4.3 5.8l5.8 4.9C40.3 35.3 44 30.7 44 25c0-1.4-.1-2.7-.4-4z"/></svg>
-          Entrar com Google
-        </button>`;
-      document.getElementById('btn-signin').addEventListener('click', () => window.Sync.signInWithGoogle());
+      el.innerHTML = `<button class="btn-secondary auth-btn" id="btn-signin" style="width:100%;">${GOOGLE_ICON} Conectar Google Drive</button>`;
+      document.getElementById('btn-signin').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        window.Sync.signIn()
+          .catch((err) => alert(err.message))
+          .finally(() => { btn.disabled = false; });
+      });
     }
   }
 
@@ -99,23 +167,30 @@ window.App = (function () {
 
   let syncInProgress = false;
 
-  async function triggerManualSync() {
+  /**
+   * @param {{interactive: boolean}} opts interactive=true só quando vem de um clique
+   *        (pode abrir o popup do Google pra renovar o acesso).
+   */
+  async function triggerSync(opts) {
     if (syncInProgress) return;
     syncInProgress = true;
-    updateSyncStatus('Enviando...');
+    const tokenPromise = window.Sync.ensureToken({ interactive: !!(opts && opts.interactive) }); // síncrono no clique
+    updateSyncStatus('Conectando...');
     try {
-      const pushResult = await window.Sync.pushAll((msg) => updateSyncStatus(msg));
-      const syncResult = await window.Sync.fullSync((msg) => updateSyncStatus(msg));
-      if ((pushResult && pushResult.skipped) || (syncResult && syncResult.skipped)) {
-        updateSyncStatus('⚠️ Sessão expirou — faça login de novo e tente outra vez.');
+      await tokenPromise;
+      const result = await window.Sync.syncAll((msg) => updateSyncStatus(msg));
+      if (result && result.skipped) {
+        updateSyncStatus('Conecte o Google Drive pra sincronizar.');
         return;
       }
-      await refreshData();
-      route();
-      updateSyncStatus('Sincronizado ✓');
-      window.Sync.autoBackupIfDue().catch(() => {});
+      if (result.changed || (opts && opts.interactive)) {
+        await refreshData();
+        route();
+      }
+      const time = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      updateSyncStatus(`Sincronizado às ${time} ✓`);
     } catch (e) {
-      updateSyncStatus('Erro: ' + e.message);
+      updateSyncStatus(e.message);
     } finally {
       syncInProgress = false;
     }
@@ -365,6 +440,7 @@ python3 -m http.server 8000</pre>
           objectsList: allObjects,
           onSubmit: async (photoId, fields) => {
             await window.DB.updatePhoto(photoId, fields);
+            pushPhotoInBackground(photoId);
             await refreshData();
             route();
           },
@@ -372,9 +448,8 @@ python3 -m http.server 8000</pre>
       },
       onDelete: async (photo, closeLightbox) => {
         await window.DB.deletePhoto(photo.id);
-        if (window.Sync.isLoggedIn() && photo.remoteId) {
-          window.Sync.deletePhoto(photo.remoteId).catch(() => {});
-        }
+        // enfileira a exclusão na nuvem mesmo offline/deslogado — evita a foto "voltar" no próximo sync
+        if (window.Sync) window.Sync.deletePhoto(photo);
         closeLightbox();
         await refreshData();
         route();
@@ -385,9 +460,7 @@ python3 -m http.server 8000</pre>
       },
       onAnalyze: async (photo, result) => {
         await window.DB.updatePhoto(photo.id, result);
-        if (window.Sync.isLoggedIn() && photo.remoteId) {
-          window.Sync.uploadPhoto({ ...photo, ...result }).catch(() => {});
-        }
+        pushPhotoInBackground(photo.id);
         await refreshData();
         route();
       },
@@ -423,7 +496,8 @@ python3 -m http.server 8000</pre>
       contentEl.innerHTML = `<p class="wiki-text">${escapeHtmlLite(result.extract)}</p>${result.pageUrl ? `<a href="${result.pageUrl}" target="_blank" rel="noopener" class="wiki-link">Ler mais na Wikipédia →</a>` : ''}`;
     }
     // cacheia no objeto pra não buscar de novo
-    await window.DB.upsertObject({ ...obj, wikiExtract: result.extract, wikiUrl: result.pageUrl });
+    // touch:false — é só cache local, não precisa reenviar o alvo pra nuvem por isso
+    await window.DB.upsertObject({ ...obj, wikiExtract: result.extract, wikiUrl: result.pageUrl }, { touch: false });
     const idx = allObjects.findIndex((o) => o.id === obj.id);
     if (idx >= 0) allObjects[idx] = { ...obj, wikiExtract: result.extract, wikiUrl: result.pageUrl };
   }
@@ -505,14 +579,15 @@ python3 -m http.server 8000</pre>
   }
 
   async function handleRestore(file) {
-    if (!confirm('Isso vai adicionar os dados do backup ao que você já tem (objetos existentes são atualizados, fotos são adicionadas — pode duplicar se já tiver restaurado esse backup antes). Continuar?')) return;
+    if (!confirm('Isso vai adicionar os dados do backup ao que você já tem (objetos existentes são atualizados; fotos que já existem aqui são ignoradas). Continuar?')) return;
     try {
       const text = await file.text();
       const data = JSON.parse(text);
       const result = await window.DB.importAll(data);
       await refreshData();
       route();
-      alert(`Restaurado: ${result.objectsCount} objetos, ${result.photosCount} fotos.`);
+      alert(`Restaurado: ${result.objectsCount} objetos, ${result.photosCount} fotos novas` +
+        (result.skippedCount ? ` (${result.skippedCount} já existiam e foram ignoradas).` : '.'));
     } catch (err) {
       alert('Não consegui restaurar esse backup: ' + err.message);
     }
@@ -549,9 +624,12 @@ python3 -m http.server 8000</pre>
       file,
       parentPhoto,
       onSubmit: async ({ notes }) => {
+        let thumbBlob = null;
+        try { thumbBlob = await window.Upload.makeThumbnail(file, 480); } catch (e) { /* segue sem thumb */ }
         const photo = {
           objectId: parentPhoto.objectId,
           blob: file,
+          thumbBlob,
           fileName: file.name,
           captureDate: parentPhoto.captureDate,
           isDetail: true,
@@ -569,9 +647,7 @@ python3 -m http.server 8000</pre>
           addedAt: new Date().toISOString(),
         };
         const photoId = await window.DB.addPhoto(photo);
-        if (window.Sync.isLoggedIn()) {
-          window.Sync.uploadPhoto({ ...photo, id: photoId }).catch(() => {});
-        }
+        pushPhotoInBackground(photoId);
         await refreshData();
         route();
       },
@@ -589,14 +665,12 @@ python3 -m http.server 8000</pre>
       objectsList: allObjects,
       defaultLocation: activeLoc ? activeLoc.name : '',
       onSubmit: async (formData) => {
-        const { objectId } = await window.Upload.savePhoto(file, exif, formData);
-        if (window.Sync.isLoggedIn()) {
-          const photos = await window.DB.getPhotosByObject(objectId);
-          const newest = photos[photos.length - 1];
-          if (newest) window.Sync.uploadPhoto(newest).catch(() => {});
-          const obj = allObjects.find(o => o.id === objectId);
+        const { photoId, objectId } = await window.Upload.savePhoto(file, exif, formData);
+        if (syncReady()) {
+          const obj = await window.DB.getObject(objectId);
           if (obj) window.Sync.uploadObject(obj).catch(() => {});
         }
+        pushPhotoInBackground(photoId);
         await refreshData();
         location.hash = `#/object/${encodeURIComponent(objectId)}`;
         route();
@@ -612,7 +686,8 @@ python3 -m http.server 8000</pre>
       objectsList: allObjects,
       defaultLocation: activeLoc ? activeLoc.name : '',
       onSubmit: async (formData) => {
-        const { objectId: savedObjectId } = await window.Upload.saveSession(formData);
+        const { photoId: sessionId, objectId: savedObjectId } = await window.Upload.saveSession(formData);
+        pushPhotoInBackground(sessionId);
         await refreshData();
         location.hash = `#/object/${encodeURIComponent(savedObjectId)}`;
         route();

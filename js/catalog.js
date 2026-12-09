@@ -33,7 +33,9 @@ window.Catalog = (function () {
   function seedIfEmpty() {
     return window.DB.getAllObjects().then((existing) => {
       if (existing.length > 0) return;
-      return Promise.all(SEED.map((o) => window.DB.upsertObject(o)));
+      // touch:false — o catálogo inicial não conta como edição; num dispositivo novo,
+      // as versões já editadas que estão na nuvem prevalecem sobre a semente.
+      return Promise.all(SEED.map((o) => window.DB.upsertObject(o, { touch: false })));
     });
   }
 
