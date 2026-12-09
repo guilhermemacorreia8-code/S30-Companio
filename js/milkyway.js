@@ -723,7 +723,7 @@ window.MilkyWay = (function () {
             <option value="">${f35 ? `Lente: ${f35} mm (da foto)` : 'Lente: descobrir sozinho'}</option>
             ${LENSES.map((l) => `<option value="${l}">${l} mm</option>`).join('')}
           </select>
-          <span class="mw-sky__status" id="mw-solve-status">O app acha as estrelas da foto e reconhece o céu sozinho. Você não precisa apontar nada.</span>
+          <span class="mw-sky__status" id="mw-solve-status">O app acha as estrelas e reconhece o céu sozinho (pode levar até 1 minuto). Você não precisa apontar nada.</span>
         </div>`
         : '<p class="hint">Pra identificar o céu, a foto em resolução cheia precisa estar neste aparelho.</p>';
       const btn = document.getElementById('mw-solve');
@@ -742,7 +742,7 @@ window.MilkyWay = (function () {
           }
           st.innerHTML = r.reason === 'poucas-estrelas'
             ? `Achei só ${r.detected} pontos de estrela: a foto parece ter poucas estrelas visíveis (nuvem, céu claro ou muito processada).`
-            : `Não consegui reconhecer o céu com segurança (${r.detected} pontos encontrados). Tente escolher a lente certa ao lado e rodar de novo.`;
+            : `Não consegui reconhecer o céu com segurança (${r.detected} pontos encontrados), mesmo testando outras lentes e só o pedaço do céu. Funciona melhor com a foto original exportada (sem recorte de tela) e menos processada.`;
         } catch (e) {
           console.error(e);
           st.textContent = 'Deu erro ao analisar a foto: ' + e.message;

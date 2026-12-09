@@ -375,7 +375,9 @@ window.SkySolver = (function () {
    * Resolve a orientação. focal35 (mm equivalente) pode ser null: aí o motor
    * testa uma faixa de lentes. Retorna null se não achar com confiança.
    */
-  async function solveDetections(dets, w, h, focal35, onProgress) {
+  async function solveDetections(dets, w, h, focal35, onProgress, budgetMs) {
+    const deadline = Date.now() + (budgetMs || 60000);
+    const late = () => Date.now() > deadline;
     const cat = catalog();
     const verifyStars = cat.stars.filter((s) => s.mag <= 4.6);
     const tolPx = Math.max(4, 0.005 * Math.max(w, h));
@@ -402,7 +404,7 @@ window.SkySolver = (function () {
       const camVecs = triDets.map((d) => pixelToCam(d.x, d.y, cam));
       let tested = 0;
 
-      for (let a = 0; a < nTri && !(best && best.strong); a++) {
+      for (let a = 0; a < nTri && !(best && best.strong) && !late(); a++) {
         for (let b = a + 1; b < nTri && !(best && best.strong); b++) {
           for (let c = b + 1; c < nTri && !(best && best.strong); c++) {
             const va = camVecs[a]; const vb = camVecs[b]; const vc = camVecs[c];
@@ -441,7 +443,7 @@ window.SkySolver = (function () {
       }
       if (onProgress) onProgress((fi + 1) / focals.length, best);
       await new Promise((r) => setTimeout(r, 0));
-      if (best && best.strong) break;
+      if ((best && best.strong) || late()) break;
     }
     if (!best) return null;
     const ref = refine(best.R, best.cam, verifyDets, verifyStars, tolPx);
@@ -470,26 +472,31 @@ window.SkySolver = (function () {
     const W = probe.img.naturalWidth; const H = probe.img.naturalHeight;
     if (typeof blob !== 'string') URL.revokeObjectURL(probe.url);
     const pano = opts.pano || W / H > 2.2 || H / W > 2.2;
-    // regiões a tentar (frações da imagem). Panorâmica: só pedaços do céu, onde a
-    // projeção se parece com uma lente comum. Foto única: inteira, depois o miolo.
+    // tentativas, em ordem. Se a primeira falha, o motor tenta sozinho:
+    // imagem inteira sem focal (foto recortada/redimensionada) e pedaços só de céu
+    // (panorâmica montada, chão ocupando muito da foto).
     const R = (x, y, w, h) => ({ x: Math.round(x * W), y: Math.round(y * H), w: Math.round(w * W), h: Math.round(h * H) });
-    const crops = pano
-      ? (W >= H
-        ? [R(0.3, 0, 0.4, 0.75), R(0.1, 0, 0.4, 0.75), R(0.5, 0, 0.4, 0.75)]
-        : [R(0.15, 0.1, 0.7, 0.4), R(0, 0, 1, 0.6), R(0.15, 0.3, 0.7, 0.35)])
-      : [null, R(0.2, 0.1, 0.6, 0.6)];
+    const skyCrops = W >= H
+      ? [R(0.3, 0, 0.4, 0.75), R(0.05, 0, 0.45, 0.75), R(0.5, 0, 0.45, 0.75), R(0.15, 0.05, 0.7, 0.6)]
+      : [R(0.15, 0.1, 0.7, 0.4), R(0, 0, 1, 0.6), R(0.15, 0.3, 0.7, 0.35), R(0.1, 0, 0.8, 0.45)];
+    // cada tentativa tem limite de tempo; as que mais funcionam vêm primeiro
+    const attempts = [];
+    if (!pano) attempts.push({ crop: null, f: opts.focal35 || null, ms: 15000 });
+    attempts.push({ crop: skyCrops[0], f: null, ms: 15000 });
+    if (!pano && opts.focal35) attempts.push({ crop: null, f: null, ms: 15000 });
+    skyCrops.slice(1).forEach((c) => attempts.push({ crop: c, f: null, ms: 12000 }));
+    const crops = attempts.map((t) => t.crop);
     let lastDetected = 0;
     for (let i = 0; i < crops.length; i++) {
       const g = await imageToGray(blob, crops[i]);
-      status(crops.length > 1 && i > 0 ? `Tentando outra região da foto (${i + 1}/${crops.length})…` : 'Procurando estrelas…');
+      status(i > 0 ? `Tentando de outro jeito (${i + 1}/${crops.length}): ${attempts[i].crop ? 'só um pedaço do céu' : 'sem usar a lente informada'}…` : 'Procurando estrelas…');
       await new Promise((r) => setTimeout(r, 0));
       const dets = detectStars(g.gray, g.w, g.h);
       lastDetected = Math.max(lastDetected, dets.length);
       if (dets.length < 10) continue;
       status(`${dets.length} estrelas encontradas. Comparando com o catálogo…`);
-      // em panorâmica/recorte a focal do EXIF não vale: testa a faixa toda
-      const useF = !pano && !crops[i] ? opts.focal35 : null;
-      const sol = await solveDetections(dets, g.w, g.h, useF, (p) => status(`Comparando com o catálogo… ${Math.round(p * 100)}%`));
+      const useF = attempts[i].f;
+      const sol = await solveDetections(dets, g.w, g.h, useF, (p) => status(`Comparando com o catálogo… ${Math.round(p * 100)}%`), attempts[i].ms);
       if (!sol) continue;
       return {
         ok: true,
