@@ -35,6 +35,56 @@ window.UI = (function () {
     return `${m}m`;
   }
 
+  // ---------- arquivo original (RAW/TIFF/FITS): só lê os dados ----------
+
+  function origFileBlock(prefix) {
+    return `
+          <div class="form-field orig-file">
+            <button type="button" class="btn-secondary" id="${prefix}orig-btn">📎 Ler dados do arquivo original (RAW, TIFF ou FITS)</button>
+            <div class="hint" id="${prefix}orig-status">Opcional. Um arquivo da sessão basta: o app lê câmera, lente, horário e exposição e não guarda o arquivo.</div>
+          </div>`;
+  }
+
+  function localDateOf(iso) {
+    const d = new Date(iso);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  /** Liga o botão e preenche o formulário com o que for lido. Retorna () => último resultado. */
+  function wireOrigFile(prefix, ids, onAfter) {
+    let last = null;
+    const btn = document.getElementById(prefix + 'orig-btn');
+    if (!btn || !window.OriginalFile) return () => null;
+    window.OriginalFile.wireButton(btn, document.getElementById(prefix + 'orig-status'), (r) => {
+      last = r;
+      const set = (id, v) => { const el = id && document.getElementById(id); if (el && v != null && v !== '') el.value = v; };
+      if (r.form.dateISO) set(ids.date, localDateOf(r.form.dateISO));
+      set(ids.frames, r.form.frames);
+      set(ids.spf, r.form.secondsPerFrame);
+      set(ids.gain, r.form.gain);
+      set(ids.software, r.form.software);
+      set(ids.focal, r.form.lensText);
+      if (r.form.filter && ids.filter) {
+        const ft = r.form.filter.toLowerCase();
+        set(ids.filter, /duo|ha|h-a|oiii|lp|nb/.test(ft) ? 'duoband' : /uv|ir|clear|none|l$/.test(ft) ? 'broadband' : null);
+      }
+      if (onAfter) onAfter(r);
+    });
+    return () => last;
+  }
+
+  /** Campos a gravar na foto a partir da leitura. */
+  function origFields(r, baseExif, dateInputValue) {
+    if (!r) return {};
+    const out = {
+      exifRaw: Object.assign({}, baseExif || {}, r.exif),
+      originalMeta: r.meta,
+    };
+    if (r.fits) out.fits = r.fits;
+    if (r.form.dateISO && dateInputValue === localDateOf(r.form.dateISO)) out.captureDate = r.form.dateISO;
+    return out;
+  }
+
   function tripOptions() {
     const trips = window.MilkyWay ? window.MilkyWay.tripNames() : [];
     return trips.map((t) => `<option value="${escapeHtml(t)}"></option>`).join('');
@@ -1284,6 +1334,7 @@ window.UI = (function () {
             <input type="date" id="field-date" value="${dateValue}" />
             <div class="hint">${exif.dateTimeOriginal ? 'Extraído do EXIF automaticamente' : 'Não encontrado no EXIF — confirme a data'}</div>
           </div>
+${origFileBlock('up-')}
 
           <div id="deepsky-fields">
             <div class="form-field form-field--row">
@@ -1391,6 +1442,7 @@ window.UI = (function () {
     const framesInput = document.getElementById('field-frames');
     const secondsInput = document.getElementById('field-seconds-per-frame');
     const computedEl = document.getElementById('exposure-computed');
+    const getOrig = wireOrigFile('up-', { date: 'field-date', frames: 'field-frames', spf: 'field-seconds-per-frame', gain: 'field-gain', software: 'field-software', focal: 'field-focal-length', filter: 'field-filter' }, () => updateComputed());
 
     function updateComputed() {
       const frames = parseFloat(framesInput.value || '0');
@@ -1471,6 +1523,7 @@ window.UI = (function () {
         captureSoftware: document.getElementById('field-software').value.trim() || null,
         location: document.getElementById('field-location').value.trim(),
         notes: document.getElementById('field-notes').value.trim(),
+        orig: getOrig(),
       };
 
       if (isNewObject && !formData.newObjectName) {
@@ -1521,6 +1574,7 @@ window.UI = (function () {
             <label>Data da captura</label>
             <input type="date" id="edit-field-date" value="${dateValue}" />
           </div>
+${origFileBlock('ed-')}
 
           <div id="edit-deepsky-fields">
             <div class="form-field form-field--row">
@@ -1632,6 +1686,7 @@ window.UI = (function () {
     }
     framesInput.addEventListener('input', updateComputed);
     spfInput.addEventListener('input', updateComputed);
+    const getOrig = wireOrigFile('ed-', { date: 'edit-field-date', frames: 'edit-field-frames', spf: 'edit-field-spf', gain: 'edit-field-gain', software: 'edit-field-software', focal: 'edit-field-focal-length', filter: 'edit-field-filter' }, () => updateComputed());
 
     const editObjSelect = document.getElementById('edit-field-object');
     function editIsPlanetSelected() {
@@ -1683,6 +1738,7 @@ window.UI = (function () {
         dither:            document.getElementById('edit-field-dither').checked,
         notes:             document.getElementById('edit-field-notes').value.trim(),
       };
+      Object.assign(fields, origFields(getOrig(), photo.exifRaw, document.getElementById('edit-field-date').value));
       closeModal();
       await onSubmit(photo.id, fields);
     });
@@ -2125,6 +2181,7 @@ window.UI = (function () {
     openUploadForm,
     openDetailUploadForm,
     openEditPhotoForm,
+    origFields,
     openSessionForm,
     openAddObjectForm,
     renderAtlasSuggestions,

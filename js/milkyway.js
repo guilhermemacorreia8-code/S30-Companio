@@ -206,10 +206,9 @@ window.MilkyWay = (function () {
     if (f && f35 && t && t >= 1) {
       const r500 = 500 / f35;
       let npf = null;
-      if (crop && x.imageWidth && x.imageWidth >= 3000 && x.fNumber) {
-        const pitch = ((36 / crop) * 1000) / x.imageWidth; // µm
-        npf = (35 * x.fNumber + 30 * pitch) / f;
-      }
+      // pixel: do sensor (arquivo original) ou estimado pelo tamanho da imagem
+      const pitch = x.pixelPitchUm || (crop && x.imageWidth && x.imageWidth >= 3000 ? ((36 / crop) * 1000) / x.imageWidth : null);
+      if (pitch && x.fNumber) npf = (35 * x.fNumber + 30 * pitch) / f;
       let cls = 'good';
       let txt;
       if (npf && t <= npf * 1.05) txt = 'Estrelas pontuais: dentro do limite NPF (o mais rigoroso).';
@@ -588,7 +587,11 @@ window.MilkyWay = (function () {
                   <div>Rastro de estrelas: você usou <strong>${tech.trail.used}s</strong> · regra dos 500: ${tech.trail.r500.toFixed(0)}s${tech.trail.npf ? ` · NPF: ${tech.trail.npf.toFixed(1)}s` : ''}</div>
                   <div>${esc(tech.trail.txt)}</div>
                 </div>` : ''}
-              ${!x.cameraModel ? '<p class="hint">Sem dados de câmera no arquivo (exportes de alguns editores apagam o EXIF). Dá pra completar em ✏ Editar.</p>' : ''}
+              ${!x.cameraModel ? '<p class="hint">Sem dados de câmera nesta imagem (exportes de alguns editores apagam o EXIF).</p>' : ''}
+              <div class="mw-orig">
+                <button class="btn-secondary" id="mw-orig-btn">📎 ${p.originalMeta ? 'Ler outro arquivo original' : 'Ler dados do arquivo original (RAW/TIFF)'}</button>
+                <div class="hint" id="mw-orig-status">${p.originalMeta ? `Dados de <strong>${esc(p.originalMeta.fileName)}</strong> (${p.originalMeta.kind.toUpperCase()}), lidos em ${fmtDate(p.originalMeta.readAt)}.` : 'Um RAW da sessão dá lente, horário com fuso e o pixel do sensor exatos. O arquivo não é guardado.'}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -683,6 +686,14 @@ window.MilkyWay = (function () {
       if (near) { ctx.onUpdate({ placeId: near.place.id }); return; }
     }
     maybeRereadExif(p, ctx.onUpdate).catch(() => {});
+    const ob = $('mw-orig-btn');
+    if (ob && window.OriginalFile) window.OriginalFile.wireButton(ob, $('mw-orig-status'), async (r) => {
+      const fields = window.UI.origFields(r, p.exifRaw, null);
+      if (r.form.dateISO) fields.captureDate = r.form.dateISO;
+      if (p.skySolve) fields.skySolve = null; // refaz o céu com a lente/horário exatos
+      if (!p.focalLength && r.form.lensText) fields.focalLength = r.form.lensText;
+      setTimeout(() => ctx.onUpdate(fields), 1800); // deixa ler o resumo antes de redesenhar
+    });
     wireSky(p, place, ctx, imgBlob, img);
   }
 

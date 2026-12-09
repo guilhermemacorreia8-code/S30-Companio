@@ -102,13 +102,17 @@ window.Upload = (function () {
       }
     }
 
+    // dados do arquivo original (RAW/FITS), se o usuário leu um: valem mais que o EXIF do JPEG
+    const orig = formData.orig;
+    const mergedExif = orig ? Object.assign({}, exif || {}, orig.exif) : (exif || null);
+
     const photo = {
       objectId,
       blob: displayBlob,
       thumbBlob,
       originalBlob,
       fileName: file ? file.name : null,
-      captureDate: captureDateFor(formData.captureDate, exif),
+      captureDate: captureDateFor(formData.captureDate, mergedExif),
       exposureSeconds: formData.isLuckyImaging ? null : (formData.exposureSeconds ?? (exif && exif.exposureTimeSeconds) ?? null),
       frames: formData.frames || null,
       secondsPerFrame: formData.secondsPerFrame || null,
@@ -127,7 +131,9 @@ window.Upload = (function () {
       location: formData.location || null,
       trip: formData.trip || null,
       notes: formData.notes || '',
-      exifRaw: exif || null,
+      exifRaw: mergedExif,
+      originalMeta: formData.orig ? formData.orig.meta : null,
+      fits: formData.orig && formData.orig.fits ? formData.orig.fits : null,
       addedAt: new Date().toISOString(),
     };
 
