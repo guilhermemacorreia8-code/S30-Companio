@@ -9,7 +9,7 @@
 //
 // Mude CACHE_NAME só se mudar esta lista/estratégia.
 
-const CACHE_NAME = 's30-companion-v8';
+const CACHE_NAME = 's30-companion-v9';
 
 const APP_SHELL = [
   './',
@@ -35,6 +35,7 @@ const APP_SHELL = [
   './js/planner-view.js',
   './js/viewpoints.js',
   './js/target-sheet.js',
+  './js/milkyway.js',
   './js/analysis.js',
   './js/analysis.worker.js',
   './js/ui.js',
@@ -47,6 +48,8 @@ const APP_SHELL = [
 // Mesmas URLs (com versão fixa) usadas no index.html
 const CDN_ASSETS = [
   'https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js',
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
   'https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.min.js',
   'https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js',
   'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap',

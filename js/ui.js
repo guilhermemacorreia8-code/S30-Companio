@@ -35,6 +35,11 @@ window.UI = (function () {
     return `${m}m`;
   }
 
+  function tripOptions() {
+    const trips = window.MilkyWay ? window.MilkyWay.tripNames() : [];
+    return trips.map((t) => `<option value="${escapeHtml(t)}"></option>`).join('');
+  }
+
   function dateInputToISO(v) {
     const [y, m, d] = v.split('-').map(Number);
     return new Date(y, m - 1, d, 12).toISOString();
@@ -1328,6 +1333,11 @@ window.UI = (function () {
                 <input type="number" id="field-panel-count" min="0" step="1" placeholder="ex: 5" />
               </div>
             </div>
+            <div class="form-field">
+              <label>Viagem (opcional)</label>
+              <input type="text" id="field-trip" list="field-trip-list" value="" placeholder="ex: Atacama 2024" />
+              <datalist id="field-trip-list">${tripOptions()}</datalist>
+            </div>
           </div>
 
           <div class="form-field">
@@ -1452,6 +1462,7 @@ window.UI = (function () {
         framesKeptPercent,
         framesStacked,
         compositionType,
+        trip: landscapeSession ? (document.getElementById('field-trip').value.trim() || null) : null,
         focalLength,
         panelCount,
         gain: document.getElementById('field-gain').value ? parseInt(document.getElementById('field-gain').value, 10) : null,
@@ -1559,6 +1570,11 @@ window.UI = (function () {
                 <input type="number" id="edit-field-panel-count" min="0" step="1" value="${photo.panelCount || ''}" placeholder="ex: 5" />
               </div>
             </div>
+            <div class="form-field">
+              <label>Viagem (opcional)</label>
+              <input type="text" id="edit-field-trip" list="edit-field-trip-list" value="${escapeHtml(photo.trip || '')}" placeholder="ex: Atacama 2024" />
+              <datalist id="edit-field-trip-list">${tripOptions()}</datalist>
+            </div>
           </div>
 
           <div class="form-field">
@@ -1648,7 +1664,7 @@ window.UI = (function () {
       const spf = (planetSession || landscapeSession) ? null : (parseFloat(spfInput.value || '0') || null);
       const fields = {
         objectId:          document.getElementById('edit-field-object').value,
-        captureDate:       dateInputToISO(document.getElementById('edit-field-date').value),
+        captureDate:       (document.getElementById('edit-field-date').value === dateValue && photo.captureDate) ? photo.captureDate : dateInputToISO(document.getElementById('edit-field-date').value),
         frames:            f,
         secondsPerFrame:   spf,
         exposureSeconds:   (planetSession || landscapeSession) ? null : ((f && spf) ? f * spf : photo.exposureSeconds),
@@ -1659,6 +1675,7 @@ window.UI = (function () {
         compositionType:   landscapeSession ? document.getElementById('edit-field-composition-type').value : null,
         focalLength:       landscapeSession ? document.getElementById('edit-field-focal-length').value.trim() || null : null,
         panelCount:        landscapeSession ? (parseInt(document.getElementById('edit-field-panel-count').value || '0', 10) || null) : null,
+        trip:              landscapeSession ? (document.getElementById('edit-field-trip').value.trim() || null) : (photo.trip || null),
         location:          document.getElementById('edit-field-location').value.trim() || null,
         filterUsed:        document.getElementById('edit-field-filter').value || null,
         gain:              document.getElementById('edit-field-gain').value ? parseInt(document.getElementById('edit-field-gain').value) : null,

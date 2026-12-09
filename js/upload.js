@@ -16,6 +16,19 @@ window.Upload = (function () {
     return new Date(y, m - 1, d, 12).toISOString();
   }
 
+  // mantém o horário exato do EXIF quando o dia do formulário bate com o da foto
+  // (importante pra Via Láctea: posição do céu depende da hora)
+  function captureDateFor(formDate, exif) {
+    const exifIso = exif && exif.dateTimeOriginal;
+    if (!formDate) return exifIso || new Date().toISOString();
+    if (exifIso) {
+      const d = new Date(exifIso);
+      const p = (n) => String(n).padStart(2, '0');
+      if (`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` === formDate) return exifIso;
+    }
+    return dateInputToISO(formDate);
+  }
+
   function loadImage(url) {
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -95,9 +108,7 @@ window.Upload = (function () {
       thumbBlob,
       originalBlob,
       fileName: file ? file.name : null,
-      captureDate: formData.captureDate
-        ? dateInputToISO(formData.captureDate)
-        : (exif && exif.dateTimeOriginal) || new Date().toISOString(),
+      captureDate: captureDateFor(formData.captureDate, exif),
       exposureSeconds: formData.isLuckyImaging ? null : (formData.exposureSeconds ?? (exif && exif.exposureTimeSeconds) ?? null),
       frames: formData.frames || null,
       secondsPerFrame: formData.secondsPerFrame || null,
@@ -114,6 +125,7 @@ window.Upload = (function () {
       focalLength: formData.focalLength || null,
       panelCount: formData.panelCount || null,
       location: formData.location || null,
+      trip: formData.trip || null,
       notes: formData.notes || '',
       exifRaw: exif || null,
       addedAt: new Date().toISOString(),

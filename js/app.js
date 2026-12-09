@@ -289,6 +289,10 @@ python3 -m http.server 8000</pre>
         photosByObject[p.objectId].push(p);
       });
 
+    if (window.MilkyWay) {
+      const landscapeIds = new Set(allObjects.filter((o) => o.type === 'paisagem').map((o) => o.id));
+      window.MilkyWay.setPhotos(photos.filter((p) => landscapeIds.has(p.objectId) && !p.isDetail));
+    }
     renderSidebarStats();
   }
 
@@ -300,6 +304,8 @@ python3 -m http.server 8000</pre>
     if (hash === '#/coverage') { renderCoverageView(); return; }
     if (hash === '#/dashboard') { renderDashboardView(); return; }
     if (hash === '#/landscapes') { renderLandscapesView(); return; }
+    const mw = hash.match(/^#\/mw\/(\d+)$/);
+    if (mw) { renderMilkyWayPhoto(Number(mw[1])); return; }
     if (hash === '#/skymap') { renderSkymapView(); return; }
     const match = hash.match(/^#\/object\/(.+)$/);
     if (match) {
@@ -335,11 +341,51 @@ python3 -m http.server 8000</pre>
   }
 
   function renderLandscapesView() {
-    const landscapeObjects = allObjects.filter((o) => o.type === 'paisagem');
-    window.UI.renderLandscapeGallery(landscapeObjects, photosByObject);
-    document.getElementById('btn-back').addEventListener('click', () => { location.hash = '#/'; });
-    document.querySelectorAll('.landscape-card').forEach((el) => {
-      el.addEventListener('click', () => { location.hash = `#/object/${encodeURIComponent(el.dataset.objectId)}`; });
+    window.MilkyWay.renderHome(document.getElementById('app-root'), {
+      onOpenPhoto: (id) => { location.hash = '#/mw/' + id; },
+      onAddPhoto: async () => {
+        let obj = allObjects.find((o) => o.type === 'paisagem');
+        if (!obj) {
+          await window.Catalog.createCustomObject({ id: 'VIA_LACTEA', commonName: 'Via Láctea', type: 'paisagem' });
+          await refreshData();
+          obj = allObjects.find((o) => o.id === 'VIA_LACTEA');
+        }
+        triggerFilePick(obj.id);
+      },
+    });
+  }
+
+  function renderMilkyWayPhoto(photoId) {
+    const photo = Object.values(photosByObject).flat().find((p) => p.id === photoId);
+    if (!photo) { location.hash = '#/landscapes'; return; }
+    window.MilkyWay.renderPhoto(document.getElementById('app-root'), photo, {
+      rerender: () => renderMilkyWayPhoto(photoId),
+      onOpenPhoto: (id) => { location.hash = '#/mw/' + id; },
+      onPlacesChanged: () => { if (syncReady()) triggerSync({ interactive: false }); },
+      onUpdate: async (fields, opts) => {
+        await window.DB.updatePhoto(photoId, fields);
+        pushPhotoInBackground(photoId);
+        Object.assign(photo, fields);
+        if (!opts || !opts.silent) { await refreshData(); renderMilkyWayPhoto(photoId); }
+      },
+      onEdit: () => {
+        window.UI.openEditPhotoForm({
+          photo,
+          objectsList: allObjects,
+          onSubmit: async (id, fields) => {
+            await window.DB.updatePhoto(id, fields);
+            pushPhotoInBackground(id);
+            await refreshData();
+            route();
+          },
+        });
+      },
+      onDelete: async () => {
+        await window.DB.deletePhoto(photo.id);
+        if (window.Sync) window.Sync.deletePhoto(photo);
+        await refreshData();
+        location.hash = '#/landscapes';
+      },
     });
   }
 
@@ -715,7 +761,8 @@ python3 -m http.server 8000</pre>
         }
         pushPhotoInBackground(photoId);
         await refreshData();
-        location.hash = `#/object/${encodeURIComponent(objectId)}`;
+        const savedObj = allObjects.find((o) => o.id === objectId);
+        location.hash = savedObj && savedObj.type === 'paisagem' ? '#/mw/' + photoId : `#/object/${encodeURIComponent(objectId)}`;
         route();
       },
       onCancel: () => {},

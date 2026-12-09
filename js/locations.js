@@ -32,11 +32,12 @@ window.Locations = (function () {
     if (activeId && !(locations || []).some((l) => l.id === activeId)) clearActive();
   }
 
-  function add({ name, lat, lon, bortle }) {
+  function add({ name, lat, lon, bortle, ...extra }) {
     const locations = getAll();
     const id = 'loc_' + Date.now();
     const loc = { id, name: name.trim(), lat: parseFloat(lat), lon: parseFloat(lon) };
     if (bortle) loc.bortle = Number(bortle);
+    Object.keys(extra).forEach((k) => { if (extra[k] != null && extra[k] !== '') loc[k] = extra[k]; });
     locations.push(loc);
     save(locations);
     return id;

@@ -12,7 +12,8 @@ window.ExifParser = (function () {
     }
 
     try {
-      const tags = await exifr.parse(file, ['DateTimeOriginal', 'ExposureTime', 'FNumber', 'ISOSpeedRatings', 'ISO', 'Make', 'Model']);
+      // parse completo (ifd0 + exif + gps): lente, focal, GPS e fuso também, pras fichas de Via Láctea
+      const tags = await exifr.parse(file, { gps: true, xmp: false, icc: false, iptc: false });
       if (!tags) return emptyResult();
 
       const year = tags.DateTimeOriginal instanceof Date ? tags.DateTimeOriginal.getFullYear() : null;
@@ -25,11 +26,28 @@ window.ExifParser = (function () {
         iso: tags.ISO ?? tags.ISOSpeedRatings ?? null,
         cameraMake: tags.Make || null,
         cameraModel: tags.Model || null,
+        lensModel: tags.LensModel || tags.Lens || null,
+        focalLength: typeof tags.FocalLength === 'number' ? tags.FocalLength : null,
+        focalLength35: typeof tags.FocalLengthIn35mmFormat === 'number' ? tags.FocalLengthIn35mmFormat : null,
+        imageWidth: tags.ExifImageWidth || tags.ImageWidth || null,
+        imageHeight: tags.ExifImageHeight || tags.ImageHeight || null,
+        // hora "de parede" da câmera (sem fuso) + fuso, se a câmera gravou
+        localDateTime: dateOk ? wallClock(tags.DateTimeOriginal) : null,
+        utcOffset: tags.OffsetTimeOriginal || tags.OffsetTime || null,
+        gpsLat: typeof tags.latitude === 'number' ? tags.latitude : null,
+        gpsLon: typeof tags.longitude === 'number' ? tags.longitude : null,
+        gpsAlt: typeof tags.GPSAltitude === 'number' ? Math.round(tags.GPSAltitude) : null,
+        software: tags.Software || null,
       };
     } catch (e) {
       console.warn('[ExifParser] Falha ao ler EXIF, seguindo sem metadados:', e);
       return emptyResult();
     }
+  }
+
+  function wallClock(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }
 
   function emptyResult() {
