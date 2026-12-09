@@ -508,9 +508,11 @@ window.MilkyWay = (function () {
         <button class="detail-back" id="btn-back">← Via Láctea</button>
 
         <div class="mw-hero" id="mw-hero">
-          ${img ? `<div class="mw-hero__scroll" id="mw-hero-scroll"><img src="${img}" alt="" id="mw-hero-img"></div>` : '<div class="mw-hero__empty">Sem imagem neste aparelho</div>'}
+          ${img ? `<div class="mw-hero__scroll" id="mw-hero-scroll"><div class="mw-stage" id="mw-stage"><img src="${img}" alt="" id="mw-hero-img"><div class="mw-stage__ov" id="mw-overlay"></div></div></div>` : '<div class="mw-hero__empty">Sem imagem neste aparelho</div>'}
           <div class="mw-hero__hint">⟷ arraste para percorrer a panorâmica</div>
         </div>
+
+        <div class="mw-sky" id="mw-sky"></div>
 
         <div class="mw-title">
           <div>
@@ -681,6 +683,114 @@ window.MilkyWay = (function () {
       if (near) { ctx.onUpdate({ placeId: near.place.id }); return; }
     }
     maybeRereadExif(p, ctx.onUpdate).catch(() => {});
+    wireSky(p, place, ctx, imgBlob, img);
+  }
+
+  // ---------- céu na foto (SkySolver + SkyOverlay) ----------
+
+  const LENSES = [12, 14, 16, 18, 20, 24, 28, 35, 50];
+
+  function wireSky(p, place, ctx, imgBlob, imgUrl) {
+    const panel = document.getElementById('mw-sky');
+    const ov = document.getElementById('mw-overlay');
+    if (!panel) return;
+    const sol = p.skySolve && p.skySolve.version === 1 ? p.skySolve : null;
+    const SO = window.SkyOverlay;
+
+    function draw() {
+      if (!ov) return;
+      ov.innerHTML = sol ? SO.buildSvg(sol, { photo: p, place }, SO.getLayers()) : '';
+    }
+
+    if (!sol) {
+      const x = p.exifRaw || {};
+      const f35 = x.focalLength35 || null;
+      panel.innerHTML = imgBlob ? `
+        <div class="mw-sky__cta">
+          <button class="btn-primary" id="mw-solve">✨ Identificar o céu desta foto</button>
+          <select id="mw-solve-lens" title="Lente usada (35 mm equivalente)">
+            <option value="">${f35 ? `Lente: ${f35} mm (da foto)` : 'Lente: descobrir sozinho'}</option>
+            ${LENSES.map((l) => `<option value="${l}">${l} mm</option>`).join('')}
+          </select>
+          <span class="mw-sky__status" id="mw-solve-status">O app acha as estrelas da foto e reconhece o céu sozinho. Você não precisa apontar nada.</span>
+        </div>`
+        : '<p class="hint">Pra identificar o céu, a foto em resolução cheia precisa estar neste aparelho.</p>';
+      const btn = document.getElementById('mw-solve');
+      if (btn) btn.addEventListener('click', async () => {
+        const st = document.getElementById('mw-solve-status');
+        const lensSel = document.getElementById('mw-solve-lens').value;
+        btn.disabled = true;
+        try {
+          const r = await window.SkySolver.solvePhoto(p.originalBlob && !/tiff?/i.test(p.originalBlob.type || '') ? p.originalBlob : imgBlob, {
+            focal35: lensSel ? Number(lensSel) : f35,
+            pano: p.compositionType === 'panoramica',
+          }, (msg) => { st.textContent = msg; });
+          if (r.ok) {
+            await ctx.onUpdate({ skySolve: r.solution });
+            return;
+          }
+          st.innerHTML = r.reason === 'poucas-estrelas'
+            ? `Achei só ${r.detected} pontos de estrela: a foto parece ter poucas estrelas visíveis (nuvem, céu claro ou muito processada).`
+            : `Não consegui reconhecer o céu com segurança (${r.detected} pontos encontrados). Tente escolher a lente certa ao lado e rodar de novo.`;
+        } catch (e) {
+          console.error(e);
+          st.textContent = 'Deu erro ao analisar a foto: ' + e.message;
+        }
+        btn.disabled = false;
+      });
+      return;
+    }
+
+    const layers = SO.getLayers();
+    const centerC = SO.centerConstellation(sol);
+    panel.innerHTML = `
+      <div class="mw-sky__bar">
+        <span class="mw-sky__ok">✓ Céu reconhecido: ${sol.matched} estrelas · centro em ${esc(centerC || '—')} · lente ≈ ${Math.round(sol.f35)} mm${sol.partial ? ' · panorâmica: alinhado no miolo' : ''}</span>
+        <div class="mw-sky__layers">
+          ${SO.LAYERS.map((l) => `<button class="chip ${layers[l.id] ? 'is-active' : ''}" data-layer="${l.id}">${l.label}</button>`).join('')}
+        </div>
+        <div class="mw-sky__actions">
+          <button class="btn-secondary" id="mw-sky-hide">${layers.hidden ? 'Mostrar desenhos' : 'Ocultar desenhos'}</button>
+          <button class="btn-secondary" id="mw-sky-dl">⬇ Baixar com desenhos</button>
+          <button class="btn-secondary" id="mw-sky-redo">↺ Refazer</button>
+        </div>
+        ${layers.horizon && place ? `
+          <div class="mw-sky__time">
+            Horizonte e planetas dependem do horário: <strong>${SO.photoTime(p).toLocaleString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</strong>
+            <button class="chip" data-shift="-60">−1h</button><button class="chip" data-shift="-15">−15min</button>
+            <button class="chip" data-shift="15">+15min</button><button class="chip" data-shift="60">+1h</button>
+            <span class="hint">Se a linha verde não bater com o horizonte real, ajuste (fuso da câmera).</span>
+          </div>` : (layers.horizon && !place ? '<p class="hint">Marque o lugar da foto pra desenhar o horizonte.</p>' : '')}
+      </div>`;
+    if (!layers.hidden) draw();
+
+    panel.querySelectorAll('[data-layer]').forEach((b) => b.addEventListener('click', () => {
+      SO.setLayer(b.dataset.layer, !SO.getLayers()[b.dataset.layer]);
+      wireSky(p, place, ctx, imgBlob, imgUrl);
+    }));
+    panel.querySelectorAll('[data-shift]').forEach((b) => b.addEventListener('click', async () => {
+      p.timeShiftMin = (p.timeShiftMin || 0) + Number(b.dataset.shift);
+      await ctx.onUpdate({ timeShiftMin: p.timeShiftMin }, { silent: true });
+      wireSky(p, place, ctx, imgBlob, imgUrl);
+    }));
+    document.getElementById('mw-sky-hide').addEventListener('click', () => {
+      SO.setLayer('hidden', !SO.getLayers().hidden);
+      wireSky(p, place, ctx, imgBlob, imgUrl);
+    });
+    document.getElementById('mw-sky-redo').addEventListener('click', async () => {
+      await ctx.onUpdate({ skySolve: null });
+    });
+    document.getElementById('mw-sky-dl').addEventListener('click', async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Gerando…';
+      try {
+        const out = await SO.renderToBlob(imgUrl, SO.buildSvg(sol, { photo: p, place }, SO.getLayers()), 4096);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(out);
+        a.download = (place ? place.name : 'via-lactea').replace(/[^\w\-]+/g, '_') + '_anotada.jpg';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      } finally { b.disabled = false; b.textContent = '⬇ Baixar com desenhos'; }
+    });
   }
 
   return { setPhotos, tripNames, renderHome, renderPhoto, openPlacePicker, placeOf, LEAFLET_JS, LEAFLET_CSS };
