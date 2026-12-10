@@ -54,34 +54,110 @@ window.DeepSkyNav = (function () {
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
-  /** Alvos navegáveis: todo objeto de céu profundo com coordenadas, com ou sem foto. */
-  function buildTargets(objects, photosByObject) {
+  // Alvos conhecidos que o usuário pode ter criado à mão, sem coordenadas (nomes/catálogos → RA°, Dec°).
+  // Foco em alvos fáceis pro S30, com peso no céu austral.
+  const KNOWN = [
+    [['helix', 'helice', 'ngc7293', 'caldwell63'], 337.41, -20.84],
+    [['tarantula', 'ngc2070'], 84.68, -69.10],
+    [['roseta', 'rosette', 'ngc2237', 'ngc2244'], 98.0, 4.95],
+    [['escultor', 'sculptor', 'ngc253'], 11.89, -25.29],
+    [['ngc300'], 13.72, -37.68],
+    [['catavento austral', 'southern pinwheel', 'm83', 'ngc5236'], 204.25, -29.87],
+    [['omega centauri', 'omegacentauri', 'ngc5139'], 201.70, -47.48],
+    [['47 tucanae', '47tuc', 'ngc104'], 6.02, -72.08],
+    [['joia', 'caixa de joias', 'jewel box', 'ngc4755'], 193.4, -60.33],
+    [['galinha correndo', 'running chicken', 'ic2944'], 174.3, -63.0],
+    [['pata de gato', 'cats paw', 'ngc6334'], 260.2, -35.95],
+    [['lagosta', 'lobster', 'war and peace', 'ngc6357'], 261.4, -34.2],
+    [['camarao', 'prawn', 'ic4628'], 253.5, -40.3],
+    [['capacete de thor', 'thors helmet', 'ngc2359'], 109.27, -13.2],
+    [['chama', 'flame', 'ngc2024'], 85.42, -1.85],
+    [['caranguejo', 'crab', 'm1', 'ngc1952'], 83.63, 22.01],
+    [['anel do sul', 'southern ring', 'ngc3132'], 151.76, -40.44],
+    [['espirografo', 'spirograph', 'ic418'], 81.87, -12.70],
+    [['fantasma de jupiter', 'ghost of jupiter', 'ngc3242'], 156.19, -18.64],
+    [['nebulosa saturno', 'saturn nebula', 'ngc7009'], 316.04, -11.36],
+    [['triangulo', 'triangulum', 'm33', 'ngc598'], 23.46, 30.66],
+    [['grande nuvem de magalhaes', 'lmc'], 80.89, -69.76],
+    [['pequena nuvem de magalhaes', 'smc', 'ngc292'], 13.16, -72.80],
+    [['olho de gato', 'cats eye', 'ngc6543'], 269.64, 66.63],
+    [['coruja', 'owl', 'm97'], 168.70, 55.02],
+    [['charuto', 'cigar', 'm82'], 148.97, 69.68],
+    [['girassol', 'sunflower', 'm63'], 198.96, 42.03],
+    [['olho negro', 'black eye', 'm64'], 194.18, 21.68],
+    [['coracao', 'heart', 'ic1805'], 38.2, 61.45],
+    [['alma', 'soul', 'ic1848'], 42.8, 60.4],
+    [['america do norte', 'north america', 'ngc7000'], 314.7, 44.3],
+    [['crescente', 'crescent', 'ngc6888'], 303.0, 38.35],
+    [['bolha', 'bubble', 'ngc7635'], 350.2, 61.2],
+    [['gaivota', 'seagull', 'ic2177'], 106.0, -10.5],
+    [['running man', 'homem correndo', 'ngc1977'], 83.85, -4.83],
+    [['ngc2808'], 138.01, -64.86],
+    [['ngc3603'], 168.78, -61.26],
+    [['nebulosa da cabeça de bruxa', 'witch head', 'ic2118'], 76.0, -7.2],
+  ];
+  const normKey = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/^nebulosa (da |do |de )?|^galaxia (da |do |de )?|^aglomerado (da |do |de )?/, '').replace(/[^a-z0-9]/g, '');
+  const KNOWN_MAP = new Map();
+  KNOWN.forEach(([names, ra, dec]) => names.forEach((n) => KNOWN_MAP.set(normKey(n), [ra, dec])));
+
+  /** Graus a partir de número ou de texto "22 29 38.5" / "-20 50 14" (formato OBJCTRA/OBJCTDEC). */
+  function sexa(v, hours) {
+    if (typeof v === 'number') return v;
+    const m = String(v || '').trim().match(/^([+-−]?)(\d+)[\s:hd°]+(\d+)[\s:m′']+([\d.]+)/);
+    if (!m) return null;
+    const val = Number(m[2]) + Number(m[3]) / 60 + Number(m[4]) / 3600;
+    return (m[1] === '-' || m[1] === '−' ? -val : val) * (hours ? 15 : 1);
+  }
+
+  /** Posição de um objeto: coordenadas cadastradas → cabeçalho FITS de alguma foto → nome conhecido. */
+  function resolvePosition(o, photos) {
     const P = window.Planner;
-    return objects
+    const raH = P ? P.parseRA(o.ra) : null;
+    const dec = P ? P.parseDec(o.dec) : null;
+    if (raH != null && dec != null) return { ra: raH * 15, dec, src: 'catalog' };
+    for (let i = photos.length - 1; i >= 0; i--) {
+      const h = photos[i].fits;
+      if (!h) continue;
+      let ra = typeof h.RA === 'number' ? h.RA : typeof h.CRVAL1 === 'number' ? h.CRVAL1 : sexa(h.OBJCTRA, true);
+      let de = typeof h.DEC === 'number' ? h.DEC : typeof h.CRVAL2 === 'number' ? h.CRVAL2 : sexa(h.OBJCTDEC, false);
+      if (ra != null && de != null && Math.abs(de) <= 90) return { ra: ((ra % 360) + 360) % 360, dec: de, src: 'fits' };
+    }
+    for (const s of [o.catalog, o.commonName, o.id]) {
+      const hit = KNOWN_MAP.get(normKey(s));
+      if (hit) return { ra: hit[0], dec: hit[1], src: 'known' };
+    }
+    return null;
+  }
+
+  /** Alvos navegáveis: todo objeto de céu profundo com posição, com ou sem foto. */
+  function buildTargets(objects, photosByObject) {
+    const placed = []; const unplaced = [];
+    objects
       .filter((o) => o.type !== 'planeta' && o.type !== 'paisagem' && o.id !== 'SOL' && o.id !== 'LUA')
-      .map((o) => {
-        const raH = P ? P.parseRA(o.ra) : null;
-        const dec = P ? P.parseDec(o.dec) : null;
-        if (raH == null || dec == null) return null;
+      .forEach((o) => {
         const ph = (photosByObject[o.id] || []).filter((p) => !p.isDetail);
         const withImg = ph.filter((p) => p.thumbUrl);
         const cover = withImg.length ? withImg[withImg.length - 1] : null;
         const secs = ph.reduce((a, p) => a + (p.exposureSeconds || 0), 0);
-        return {
-          o, ph, cover, secs, ra: raH * 15, dec, vec: radec2vec(raH * 15, dec),
-          last: ph.length ? ph[ph.length - 1] : null,
-          img: null,
-        };
-      })
-      .filter(Boolean);
+        const t = { o, ph, cover, secs, last: ph.length ? ph[ph.length - 1] : null, img: null };
+        const pos = resolvePosition(o, ph);
+        if (!pos) { if (ph.length) unplaced.push(t); return; }
+        placed.push(Object.assign(t, { ra: pos.ra, dec: pos.dec, vec: radec2vec(pos.ra, pos.dec) }));
+      });
+    return { placed, unplaced };
   }
 
   function render(root, ctx) {
     if (instance) instance.destroy();
-    const targets = buildTargets(ctx.objects, ctx.photosByObject);
+    const built = buildTargets(ctx.objects, ctx.photosByObject);
+    const targets = built.placed;
+    const unplaced = built.unplaced;
     const shot = targets.filter((t) => t.ph.length).sort((a, b) => new Date(b.last.captureDate) - new Date(a.last.captureDate));
 
-    if (view.ra == null) {
+    // primeira visita (ou a vista anterior foi montada antes de existir foto): começa na foto mais recente
+    if (view.ra == null || (view.auto && shot.length)) {
+      view.auto = !shot.length;
       const first = shot[0] || targets.find((t) => t.o.id === 'M42') || targets[0];
       if (first) { view.ra = first.ra; view.dec = first.dec; } else { view.ra = 83.8; view.dec = -5.4; }
     }
@@ -98,8 +174,9 @@ window.DeepSkyNav = (function () {
           <button class="dsn__pill" id="dsn-prev" aria-label="Foto anterior">‹</button>
           <button class="dsn__pill dsn__pill--main" id="dsn-next">🚀 Voar pra próxima foto <span>${shot.length}</span></button>
           <button class="dsn__pill" id="dsn-next2" aria-label="Próxima foto">›</button>` : `
-          <div class="dsn__hint">Nenhuma foto de espaço profundo ainda — os pontos são os alvos do seu catálogo.</div>`}
+          <div class="dsn__hint">${unplaced.length ? 'Suas fotos ainda não têm lugar no céu — veja no botão acima.' : 'Nenhuma foto de espaço profundo ainda — os pontos são os alvos do seu catálogo.'}</div>`}
         </div>
+        ${unplaced.length ? `<button class="dsn__pill dsn__unplaced" id="dsn-unplaced">📷 ${unplaced.length} sem lugar no céu</button>` : ''}
         <div class="dsn__tip" id="dsn-tip">Arraste pra explorar · pinça ou roda do mouse pra aproximar · toque numa foto</div>
         <div class="dsn__card" id="dsn-card" hidden></div>
       </div>`;
@@ -349,14 +426,14 @@ window.DeepSkyNav = (function () {
         <button class="dsn__card-close" aria-label="Fechar">×</button>
         <div class="dsn__card-img">${cover ? `<img src="${cover.thumbUrl}" alt="" />` : ''}</div>
         <div class="dsn__card-body">
-          <div class="dp-card__cat">${esc(t.o.catalog || t.o.id)}${t.o.constellation && t.o.constellation !== '—' ? ' · ' + esc(t.o.constellation) : ''}</div>
+          <div class="dp-card__cat">${esc(t.o.catalog && t.o.catalog !== '—' ? t.o.catalog : '')}${t.o.catalog && t.o.catalog !== '—' && t.o.constellation && t.o.constellation !== '—' ? ' · ' : ''}${t.o.constellation && t.o.constellation !== '—' ? esc(t.o.constellation) : ''}</div>
           <div class="dsn__card-name">${esc(t.o.commonName)}</div>
           <div class="dsn__card-meta">${t.ph.length} foto${t.ph.length > 1 ? 's' : ''}${t.secs ? ` · ${esc(fmtExp(t.secs))} de integração` : ''}<br>última em ${fmtDate(t.last.captureDate)}</div>
           <button class="btn-primary dsn__card-open">Abrir →</button>
         </div>` : `
         <button class="dsn__card-close" aria-label="Fechar">×</button>
         <div class="dsn__card-body">
-          <div class="dp-card__cat">${esc(t.o.catalog || t.o.id)}${t.o.constellation && t.o.constellation !== '—' ? ' · ' + esc(t.o.constellation) : ''}</div>
+          <div class="dp-card__cat">${esc(t.o.catalog && t.o.catalog !== '—' ? t.o.catalog : '')}${t.o.catalog && t.o.catalog !== '—' && t.o.constellation && t.o.constellation !== '—' ? ' · ' : ''}${t.o.constellation && t.o.constellation !== '—' ? esc(t.o.constellation) : ''}</div>
           <div class="dsn__card-name">${esc(t.o.commonName)}</div>
           <div class="dsn__card-meta">Ainda não fotografado — um lugar pra conquistar.</div>
           <button class="btn-secondary dsn__card-open">Ver ficha →</button>
@@ -366,6 +443,27 @@ window.DeepSkyNav = (function () {
       card.querySelector('.dsn__card-open').addEventListener('click', () => ctx.onOpenObject(t.o.id));
     }
     function hideCard() { card.hidden = true; selectedId = null; }
+
+    // fotos de alvos sem posição conhecida: não somem, ficam listadas aqui
+    function showUnplaced() {
+      selectedId = null;
+      card.innerHTML = `
+        <button class="dsn__card-close" aria-label="Fechar">×</button>
+        <div class="dsn__card-body">
+          <div class="dsn__card-name">Sem lugar no céu</div>
+          <div class="dsn__card-meta">Esses alvos não têm coordenadas no cadastro nem no arquivo. Fotos em FITS do Seestar se posicionam sozinhas.</div>
+          <div class="dsn__list">
+            ${unplaced.map((t) => `
+              <button class="dsn__list-item" data-open="${esc(t.o.id)}">
+                ${t.cover ? `<img src="${t.cover.thumbUrl}" alt="" />` : '<span class="dsn__list-noimg"></span>'}
+                <span><strong>${esc(t.o.commonName)}</strong><small>${t.ph.length} foto${t.ph.length > 1 ? 's' : ''}${t.secs ? ' · ' + esc(fmtExp(t.secs)) : ''}</small></span>
+              </button>`).join('')}
+          </div>
+        </div>`;
+      card.hidden = false;
+      card.querySelector('.dsn__card-close').addEventListener('click', hideCard);
+      card.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => ctx.onOpenObject(b.dataset.open)));
+    }
 
     let cursor = -1;
     function step(dir) {
@@ -441,6 +539,7 @@ window.DeepSkyNav = (function () {
     const nx = root.querySelector('#dsn-next'); if (nx) nx.addEventListener('click', () => step(1));
     const nx2 = root.querySelector('#dsn-next2'); if (nx2) nx2.addEventListener('click', () => step(1));
     const pv = root.querySelector('#dsn-prev'); if (pv) pv.addEventListener('click', () => step(-1));
+    const up = root.querySelector('#dsn-unplaced'); if (up) up.addEventListener('click', showUnplaced);
 
     function onKey(e) {
       if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
