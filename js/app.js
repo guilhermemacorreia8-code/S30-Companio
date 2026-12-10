@@ -323,6 +323,7 @@ python3 -m http.server 8000</pre>
     else if (hash === '#/coverage') id = 'btn-view-coverage';
     else if (hash === '#/dashboard') id = 'btn-view-dashboard';
     else if (hash === '#/skymap') id = 'btn-view-skymap';
+    else if (hash === '#/studio') id = 'btn-view-studio';
     else if (hash === '#/landscapes' || /^#\/mw\//.test(hash)) id = 'btn-view-landscapes';
     else if (hash === '#/moon' || /^#\/lua\//.test(hash) || hash === '#/object/LUA') id = 'btn-view-moon';
     else if (hash === '#/sun' || /^#\/sol\//.test(hash) || hash === '#/object/SOL') id = 'btn-view-sun';
@@ -377,6 +378,7 @@ python3 -m http.server 8000</pre>
     const sn = hash.match(SUN_ROUTE);
     if (sn) { renderSunPhoto(Number(sn[1])); return; }
     if (hash === '#/skymap') { renderSkymapView(); return; }
+    if (hash === '#/studio') { window.FlyStudio.render(document.getElementById('app-root')); return; }
     const match = hash.match(/^#\/object\/(.+)$/);
     if (match) {
       renderObjectView(decodeURIComponent(match[1]));
@@ -805,6 +807,7 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-view-sun').addEventListener('click', () => { location.hash = '#/sun'; });
     document.getElementById('btn-view-deep').addEventListener('click', () => { location.hash = '#/deep'; });
     document.getElementById('btn-view-skymap').addEventListener('click', () => { location.hash = '#/skymap'; });
+    document.getElementById('btn-view-studio').addEventListener('click', () => { location.hash = '#/studio'; });
 
     document.getElementById('btn-backup').addEventListener('click', handleBackup);
 

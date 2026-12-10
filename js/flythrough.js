@@ -1,0 +1,691 @@
+/**
+ * FlyEngine - motor de "fly-through": voo através das estrelas a partir de duas
+ * camadas alinhadas (nebulosa SEM estrelas + SÓ estrelas, ex.: saída do StarNet).
+ *
+ * Como funciona:
+ *  1. Detecta cada estrela na camada de estrelas e recorta cada uma num "sprite"
+ *     (com borda suave). O que sobra (estrelas muito fracas) vira a camada de fundo.
+ *  2. Dá a cada estrela uma profundidade (as brilhantes tendem a ficar mais perto).
+ *  3. A câmera avança em 3D rumo ao ponto de fuga: estrelas próximas crescem e passam
+ *     pela câmera, as distantes quase não andam (paralaxe). A nebulosa aproxima devagar
+ *     e tudo gira um pouco.
+ *  4. Exporta MP4 (H.264) quadro a quadro com WebCodecs + mp4-muxer; sem WebCodecs,
+ *     grava em tempo real com MediaRecorder.
+ */
+window.FlyEngine = (function () {
+  const D2R = Math.PI / 180;
+  const Z_RANGE = 10;   // profundidade máxima das estrelas (unidades arbitrárias)
+  const Z_NEAR = 0.35;  // a estrela "passa" pela câmera e renasce lá no fundo
+  const MUXER_URL = 'https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.min.js';
+
+  const FORMATS = {
+    '9:16': { w: 1080, h: 1920, label: 'Reels 9:16' },
+    '4:5': { w: 1080, h: 1350, label: 'Feed 4:5' },
+    '1:1': { w: 1080, h: 1080, label: 'Quadrado' },
+    '16:9': { w: 1920, h: 1080, label: 'Paisagem 16:9' },
+  };
+
+  const DEFAULTS = { duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
+
+  const PRESETS = {
+    suave: { label: 'Deriva suave', duration: 12, speed: 0.25, rotation: 5, zoom: 1.15, near: 0.35, trail: 0.1 },
+    mergulho: { label: 'Mergulho', duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3 },
+    hiper: { label: 'Hiperespaço', duration: 8, speed: 0.95, rotation: 18, zoom: 1.45, near: 0.8, trail: 0.85 },
+  };
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const isSmallDevice = () => (navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) < 820);
+  const maxWork = () => (isSmallDevice() ? 2000 : 3000);
+
+  // ---------- leitura das imagens ----------
+
+  async function fileToBitmap(file) {
+    let blob = file;
+    if (window.TiffDecode && window.TiffDecode.isTiff(file)) blob = await window.TiffDecode.toPngBlob(file);
+    if (window.createImageBitmap) {
+      try { return await createImageBitmap(blob); } catch (e) { /* cai pro <img> */ }
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+      return await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('Formato de imagem não suportado')); im.src = url; });
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 2000); }
+  }
+
+  /** Desenha a imagem num canvas de trabalho (lado maior ≤ max) ou num tamanho exato. */
+  function toCanvas(src, w, h) {
+    const sw = src.naturalWidth || src.width; const sh = src.naturalHeight || src.height;
+    if (!w) { const k = Math.min(1, maxWork() / Math.max(sw, sh)); w = Math.round(sw * k); h = Math.round(sh * k); }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+    g.drawImage(src, 0, 0, w, h);
+    return c;
+  }
+
+  // ---------- detecção e recorte das estrelas ----------
+
+  function radialMask(g, cx, cy, R) {
+    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, R);
+    gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(0.55, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R, 0, 6.2832); g.fill();
+  }
+
+  function analyzeStars(starsCanvas, maxStars) {
+    const w = starsCanvas.width; const h = starsCanvas.height;
+    const g = starsCanvas.getContext('2d', { willReadFrequently: true });
+    const px = g.getImageData(0, 0, w, h).data;
+    const L = new Uint8Array(w * h);
+    for (let i = 0, j = 0; i < L.length; i++, j += 4) L[i] = Math.max(px[j], px[j + 1], px[j + 2]);
+
+    // fundo: mediana e desvio robusto (MAD) de uma amostra
+    const N = Math.min(40000, L.length); const sample = new Uint8Array(N);
+    let seed = 12345; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < N; i++) sample[i] = L[Math.floor(rnd() * L.length)];
+    sample.sort();
+    const med = sample[N >> 1];
+    const dev = new Uint8Array(N); for (let i = 0; i < N; i++) dev[i] = Math.abs(sample[i] - med);
+    dev.sort();
+    const mad = dev[N >> 1] * 1.4826;
+    const thr = Math.min(250, med + Math.max(16, 7 * mad));
+
+    // candidatos: máximos locais acima do limiar
+    const cands = [];
+    for (let y = 2; y < h - 2; y++) {
+      for (let x = 2; x < w - 2; x++) {
+        const i = y * w + x; const v = L[i];
+        if (v <= thr) continue;
+        if (L[i - 1] > v || L[i + 1] > v || L[i - w] > v || L[i + w] > v || L[i - w - 1] > v || L[i - w + 1] > v || L[i + w - 1] > v || L[i + w + 1] > v) continue;
+        cands.push(i);
+      }
+    }
+    cands.sort((a, b) => L[b] - L[a]);
+
+    const claimed = new Uint8Array(w * h);
+    const stars = [];
+    const limit = maxStars || 1800;
+    for (let ci = 0; ci < cands.length && stars.length < limit; ci++) {
+      const i = cands[ci]; if (claimed[i]) continue;
+      let x = i % w; let y = (i / w) | 0;
+      const peak = L[i]; const half = med + (peak - med) * 0.25;
+      // raio: anda em 4 direções até cair abaixo de 25% do pico
+      let rs = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        let k = 1; while (k < 60) { const xx = x + dx * k; const yy = y + dy * k; if (xx < 0 || yy < 0 || xx >= w || yy >= h || L[yy * w + xx] < half) break; k++; }
+        rs += k;
+      }
+      const r = Math.max(0.8, rs / 4);
+      // centro pelo brilho (corrige núcleos saturados "achatados")
+      const win = Math.ceil(r * 1.5) + 1; let sx = 0; let sy = 0; let sw = 0;
+      for (let yy = Math.max(0, y - win); yy <= Math.min(h - 1, y + win); yy++) {
+        for (let xx = Math.max(0, x - win); xx <= Math.min(w - 1, x + win); xx++) {
+          const v = L[yy * w + xx] - half; if (v > 0) { sx += xx * v; sy += yy * v; sw += v; }
+        }
+      }
+      if (sw > 0) { x = sx / sw; y = sy / sw; }
+      const R = clamp(Math.ceil(r * 3.2 + 2 + (peak > 245 ? r : 0)), 3, 70);
+      const claimR = Math.max(2, r * 2.4);
+      for (let yy = Math.max(0, Math.floor(y - claimR)); yy <= Math.min(h - 1, Math.ceil(y + claimR)); yy++) {
+        for (let xx = Math.max(0, Math.floor(x - claimR)); xx <= Math.min(w - 1, Math.ceil(x + claimR)); xx++) {
+          if ((xx - x) * (xx - x) + (yy - y) * (yy - y) <= claimR * claimR) claimed[yy * w + xx] = 1;
+        }
+      }
+      stars.push({ x, y, r, R, flux: (peak - med) * r * r });
+    }
+
+    // atlas de sprites (prateleiras)
+    const AW = 2048; let cx = 0; let cy = 0; let rowH = 0;
+    stars.forEach((s) => {
+      const size = 2 * s.R + 1;
+      if (cx + size > AW) { cx = 0; cy += rowH + 1; rowH = 0; }
+      s.ax = cx; s.ay = cy; s.size = size; cx += size + 1; rowH = Math.max(rowH, size);
+    });
+    const atlas = document.createElement('canvas'); atlas.width = AW; atlas.height = Math.max(1, cy + rowH + 1);
+    const ag = atlas.getContext('2d');
+    const tmp = document.createElement('canvas'); const tg = tmp.getContext('2d');
+    const residual = document.createElement('canvas'); residual.width = w; residual.height = h;
+    const rg = residual.getContext('2d'); rg.drawImage(starsCanvas, 0, 0);
+    rg.globalCompositeOperation = 'destination-out';
+    stars.forEach((s) => {
+      const size = s.size; tmp.width = size; tmp.height = size;
+      tg.globalCompositeOperation = 'source-over';
+      tg.drawImage(starsCanvas, s.x - s.R, s.y - s.R, size, size, 0, 0, size, size);
+      tg.globalCompositeOperation = 'destination-in';
+      radialMask(tg, size / 2, size / 2, s.R);
+      ag.drawImage(tmp, s.ax, s.ay);
+      radialMask(rg, s.x, s.y, s.R);
+    });
+
+    // profundidade: ordem de brilho + um pouco de acaso
+    const byFlux = stars.slice().sort((a, b) => b.flux - a.flux);
+    byFlux.forEach((s, k) => { s.b = stars.length > 1 ? 1 - k / (stars.length - 1) : 1; s.j = rnd(); });
+    return { stars, atlas, residual, threshold: thr };
+  }
+
+  /** Monta a cena a partir das duas imagens (bitmaps ou canvases). */
+  function buildScene(nebSrc, starsSrc) {
+    const neb = toCanvas(nebSrc);
+    const sw = starsSrc.naturalWidth || starsSrc.width; const sh = starsSrc.naturalHeight || starsSrc.height;
+    const aspectDiff = Math.abs(sw / sh - neb.width / neb.height) / (neb.width / neb.height);
+    const starsC = toCanvas(starsSrc, neb.width, neb.height);
+    const a = analyzeStars(starsC, isSmallDevice() ? 1200 : 1800);
+    return { neb, residual: a.residual, atlas: a.atlas, stars: a.stars, w: neb.width, h: neb.height, aspectWarning: aspectDiff > 0.03 };
+  }
+
+  // ---------- desenho de um quadro ----------
+
+  const ease = (t, smooth) => (smooth ? 0.5 - 0.5 * Math.cos(Math.PI * t) : t);
+
+  /** Geometria do enquadramento (igual em todos os quadros, pra não "pular"). */
+  function frameGeom(W, H, scene, p) {
+    const thMax = Math.abs(p.rotation) * D2R;
+    const c = Math.cos(thMax); const s = Math.sin(thMax);
+    const bw = W * c + H * s; const bh = W * s + H * c;
+    const cover = Math.max(bw / scene.w, bh / scene.h);
+    const V = [p.vx * scene.w, p.vy * scene.h];
+    const hw = bw / (2 * cover); const hh = bh / (2 * cover);
+    const C = [clamp(V[0], hw, scene.w - hw), clamp(V[1], hh, scene.h - hh)];
+    return { cover, V, C, reach: Math.hypot(W, H) / 2 / cover };
+  }
+
+  function starDepth(s, near) {
+    const u = clamp((1 - s.b) * 0.7 + s.j * 0.3, 0, 1);
+    return 0.6 + (Z_RANGE - 0.6) * Math.pow(u, 0.5 + near * 2.5);
+  }
+
+  // onde a estrela está (em pixels da imagem) e quão grande/visível, para um avanço D da câmera
+  function starState(s, z0, D, V) {
+    let z = z0 - D; let born = z0;
+    if (z < Z_NEAR) { const n = Math.ceil((Z_NEAR - z) / Z_RANGE); z += n * Z_RANGE; born = z0 + n * Z_RANGE; }
+    const k = born / z;
+    let alpha = 1;
+    if (born !== z0) alpha *= clamp((born - z) / 1.6, 0, 1); // renasceu lá no fundo: acende aos poucos
+    alpha *= clamp((14 - k) / 7, 0, 1);                       // colada na câmera: some
+    return { x: V[0] + (s.x - V[0]) * k, y: V[1] + (s.y - V[1]) * k, k, alpha, wrapped: born !== z0 };
+  }
+
+  function drawFrame(ctx, W, H, scene, p, t) {
+    const e = ease(clamp(t, 0, 1), p.smooth);
+    const G = frameGeom(W, H, scene, p);
+    const D = e * p.speed * 6;
+    const sRes = 11 / (11 - D);
+    const sNeb = Math.min(1 + (p.zoom - 1) * e, sRes * 0.985);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.translate(W / 2, H / 2); ctx.rotate(p.rotation * e * D2R); ctx.scale(G.cover, G.cover); ctx.translate(-G.C[0], -G.C[1]);
+    const V = G.V;
+
+    ctx.save(); ctx.translate(V[0], V[1]); ctx.scale(sNeb, sNeb); ctx.translate(-V[0], -V[1]);
+    ctx.drawImage(scene.neb, 0, 0); ctx.restore();
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.save(); ctx.translate(V[0], V[1]); ctx.scale(sRes, sRes); ctx.translate(-V[0], -V[1]);
+    ctx.drawImage(scene.residual, 0, 0); ctx.restore();
+
+    // rastro: posição de um instante antes
+    const tPrev = clamp(t - 0.05 * p.trail, 0, 1);
+    const DPrev = ease(tPrev, p.smooth) * p.speed * 6;
+    const reach = G.reach;
+    const atlas = scene.atlas;
+    for (let i = 0; i < scene.stars.length; i++) {
+      const s = scene.stars[i];
+      const z0 = starDepth(s, p.near);
+      const st = starState(s, z0, D, V);
+      if (st.alpha <= 0.01) continue;
+      const size = s.size * Math.pow(st.k, 0.8);
+      if (Math.hypot(st.x - G.C[0], st.y - G.C[1]) > reach + size) continue;
+      const half = size / 2;
+      let drawn = false;
+      if (p.trail > 0.02 && st.k > 1.3) {
+        const pr = starState(s, z0, DPrev, V);
+        const dx = st.x - pr.x; const dy = st.y - pr.y; const dist = Math.hypot(dx, dy);
+        if (!pr.wrapped === !st.wrapped && dist > size * 0.35) {
+          const n = Math.min(14, Math.ceil(dist / (size * 0.3)));
+          for (let j = 0; j <= n; j++) {
+            const f = j / n;
+            ctx.globalAlpha = st.alpha * (j === n ? 1 : Math.pow(f, 1.6) * 0.55);
+            ctx.drawImage(atlas, s.ax, s.ay, s.size, s.size, pr.x + dx * f - half, pr.y + dy * f - half, size, size);
+          }
+          drawn = true;
+        }
+      }
+      if (!drawn) {
+        ctx.globalAlpha = st.alpha;
+        ctx.drawImage(atlas, s.ax, s.ay, s.size, s.size, st.x - half, st.y - half, size, size);
+      }
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /** Converte um toque na prévia (no início da animação) em ponto da imagem (0..1). */
+  function pickVanishing(W, H, scene, p, x, y) {
+    const G = frameGeom(W, H, scene, p);
+    const ix = G.C[0] + (x - W / 2) / G.cover; const iy = G.C[1] + (y - H / 2) / G.cover;
+    return { vx: clamp(ix / scene.w, 0.02, 0.98), vy: clamp(iy / scene.h, 0.02, 0.98) };
+  }
+
+  // ---------- exportação ----------
+
+  let muxerLoading = null;
+  function loadMuxer() {
+    if (window.Mp4Muxer) return Promise.resolve();
+    if (!muxerLoading) {
+      muxerLoading = new Promise((res, rej) => {
+        const sc = document.createElement('script'); sc.src = MUXER_URL;
+        sc.onload = () => res(); sc.onerror = () => { muxerLoading = null; rej(new Error('Não consegui baixar o gerador de MP4 (precisa de internet na primeira vez).')); };
+        document.head.appendChild(sc);
+      });
+    }
+    return muxerLoading;
+  }
+
+  async function pickCodec(W, H, fps) {
+    if (!window.VideoEncoder) return null;
+    for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.640032']) {
+      try {
+        const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: 14e6, framerate: fps });
+        if (r.supported) return codec;
+      } catch (e) { /* tenta o próximo */ }
+    }
+    return null;
+  }
+
+  const nextTick = () => new Promise((r) => setTimeout(r, 0));
+
+  /**
+   * Gera o vídeo. opts: { fps, onProgress(0..1), isCancelled() }.
+   * Retorna { blob, ext, mime }.
+   */
+  async function exportVideo(scene, p, opts) {
+    const fmt = FORMATS[p.format] || FORMATS['9:16'];
+    const W = fmt.w; const H = fmt.h; const fps = (opts && opts.fps) || 30;
+    const frames = Math.max(2, Math.round(p.duration * fps));
+    const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const onProgress = (opts && opts.onProgress) || (() => {});
+    const cancelled = (opts && opts.isCancelled) || (() => false);
+
+    const codec = await pickCodec(W, H, fps);
+    if (codec) {
+      await loadMuxer();
+      const muxer = new Mp4Muxer.Muxer({
+        target: new Mp4Muxer.ArrayBufferTarget(),
+        video: { codec: 'avc', width: W, height: H, frameRate: fps },
+        fastStart: 'in-memory',
+      });
+      let failure = null;
+      const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { failure = e; } });
+      enc.configure({ codec, width: W, height: H, bitrate: 14e6, framerate: fps });
+      for (let i = 0; i < frames; i++) {
+        if (failure) throw failure;
+        if (cancelled()) { enc.close(); throw new Error('cancelado'); }
+        drawFrame(ctx, W, H, scene, p, i / (frames - 1));
+        const vf = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
+        enc.encode(vf, { keyFrame: i % (fps * 2) === 0 });
+        vf.close();
+        while (enc.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 4));
+        if (i % 3 === 0) { onProgress(i / frames); await nextTick(); }
+      }
+      await enc.flush();
+      if (failure) throw failure;
+      enc.close();
+      muxer.finalize();
+      onProgress(1);
+      return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4', mime: 'video/mp4' };
+    }
+
+    // plano B: grava em tempo real
+    if (!window.MediaRecorder || !canvas.captureStream) throw new Error('Este navegador não consegue gerar vídeo. Tente o Chrome no computador.');
+    const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const stream = canvas.captureStream(fps);
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 14e6 } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const done = new Promise((r) => { rec.onstop = r; });
+    drawFrame(ctx, W, H, scene, p, 0);
+    rec.start(250);
+    const start = performance.now(); const total = p.duration * 1000;
+    await new Promise((resolve) => {
+      function tick() {
+        const el = performance.now() - start;
+        if (cancelled()) { resolve(); return; }
+        drawFrame(ctx, W, H, scene, p, Math.min(1, el / total));
+        onProgress(Math.min(1, el / total));
+        if (el >= total) { resolve(); return; }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    });
+    rec.stop(); await done;
+    stream.getTracks().forEach((tr) => tr.stop());
+    if (cancelled()) throw new Error('cancelado');
+    const type = rec.mimeType || mime || 'video/webm';
+    return { blob: new Blob(chunks, { type }), ext: /mp4/.test(type) ? 'mp4' : 'webm', mime: type };
+  }
+
+  // ---------- imagem de exemplo (pra testar sem ter as camadas à mão) ----------
+
+  function demoLayers() {
+    const w = 1800; const h = 1400;
+    const neb = document.createElement('canvas'); neb.width = w; neb.height = h;
+    const g = neb.getContext('2d');
+    g.fillStyle = '#05060b'; g.fillRect(0, 0, w, h);
+    let seed = 99; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    g.globalCompositeOperation = 'lighter';
+    const blobs = [[0.5, 0.5, 520, '200,60,90', 0.5], [0.42, 0.44, 300, '230,120,90', 0.45], [0.6, 0.58, 380, '60,140,200', 0.35], [0.55, 0.42, 200, '255,190,140', 0.5], [0.35, 0.62, 260, '150,50,120', 0.35]];
+    blobs.forEach(([x, y, r, c, a]) => {
+      for (let k = 0; k < 60; k++) {
+        const px = x * w + (rnd() - 0.5) * r * 1.4; const py = y * h + (rnd() - 0.5) * r * 1.1; const rr = r * (0.15 + rnd() * 0.45);
+        const gr = g.createRadialGradient(px, py, 0, px, py, rr);
+        gr.addColorStop(0, `rgba(${c},${a * 0.22})`); gr.addColorStop(1, `rgba(${c},0)`);
+        g.fillStyle = gr; g.beginPath(); g.arc(px, py, rr, 0, 6.2832); g.fill();
+      }
+    });
+    g.globalCompositeOperation = 'source-over';
+    const stars = document.createElement('canvas'); stars.width = w; stars.height = h;
+    const sg = stars.getContext('2d'); sg.fillStyle = '#000'; sg.fillRect(0, 0, w, h);
+    sg.globalCompositeOperation = 'lighter';
+    const tints = ['255,255,255', '200,215,255', '255,225,190', '255,200,170'];
+    for (let i = 0; i < 1400; i++) {
+      const x = rnd() * w; const y = rnd() * h; const m = Math.pow(rnd(), 3.2);
+      const r = 0.6 + m * 3.2; const c = tints[(rnd() * tints.length) | 0];
+      const gr = sg.createRadialGradient(x, y, 0, x, y, r * 2.4);
+      gr.addColorStop(0, `rgba(${c},${0.55 + m * 0.45})`); gr.addColorStop(0.35, `rgba(${c},${0.25 + m * 0.4})`); gr.addColorStop(1, `rgba(${c},0)`);
+      sg.fillStyle = gr; sg.beginPath(); sg.arc(x, y, r * 2.4, 0, 6.2832); sg.fill();
+    }
+    return { neb, stars };
+  }
+
+  return { FORMATS, DEFAULTS, PRESETS, fileToBitmap, buildScene, drawFrame, pickVanishing, exportVideo, demoLayers };
+})();
+
+/**
+ * FlyStudio - página "Estúdio de animação": carrega as duas camadas, mostra a prévia
+ * ao vivo, deixa ajustar o voo e exporta o vídeo pro Instagram.
+ */
+window.FlyStudio = (function () {
+  const E = window.FlyEngine;
+  const STORE = 's30-fly-params';
+  let params = Object.assign({}, E.DEFAULTS, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
+  let scene = null;
+  let layers = { neb: null, stars: null, nebName: '', starsName: '' };
+
+  const save = () => { try { localStorage.setItem(STORE, JSON.stringify(params)); } catch (e) { /* sem storage */ } };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  const SLIDERS = [
+    { k: 'duration', label: 'Duração', min: 5, max: 20, step: 1, fmt: (v) => `${v} s`, to: (v) => v, from: (v) => v },
+    { k: 'speed', label: 'Velocidade de travessia', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
+    { k: 'rotation', label: 'Rotação', min: -30, max: 30, step: 1, fmt: (v) => `${v > 0 ? '+' : ''}${v}°`, to: (v) => v, from: (v) => v },
+    { k: 'zoom', label: 'Aproximação da nebulosa', min: 100, max: 160, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
+    { k: 'near', label: 'Estrelas perto da câmera', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
+    { k: 'trail', label: 'Rastro de movimento', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
+  ];
+
+  function render(root) {
+    root.innerHTML = `
+      <div class="detail-view fs-view">
+        <button class="detail-back" id="btn-back">← Voltar</button>
+        <h1 class="detail-title__name">🎬 Estúdio de animação</h1>
+        <p class="fs-sub">Voo através das estrelas a partir da sua foto: a nebulosa sem estrelas + a camada só de estrelas (StarNet, Siril, GraXpert…). Ajuste e exporte em MP4 pro Instagram.</p>
+        <div class="fs-grid">
+          <div class="fs-stage">
+            <div class="fs-preview" id="fs-preview">
+              <canvas id="fs-canvas"></canvas>
+              <div class="fs-empty" id="fs-empty">Carregue as duas camadas ao lado<br>— ou teste com a imagem de exemplo.</div>
+              <div class="fs-busy" id="fs-busy" hidden>Procurando as estrelas…</div>
+              <div class="fs-vp" id="fs-vp" hidden></div>
+            </div>
+            <div class="fs-transport">
+              <button class="fs-tbtn" id="fs-play" aria-label="Pausar">❚❚</button>
+              <button class="fs-tbtn" id="fs-restart" aria-label="Recomeçar">↺</button>
+              <input type="range" id="fs-scrub" min="0" max="1000" value="0" aria-label="Posição na animação" />
+              <span class="fs-time" id="fs-time">0,0 s</span>
+            </div>
+            <div class="fs-info" id="fs-info">Toque na prévia pra escolher o ponto de fuga (pra onde a câmera voa).</div>
+          </div>
+
+          <div class="fs-panel">
+            <section class="fs-sec">
+              <div class="fs-sec__title">1 · Camadas</div>
+              <label class="fs-file" id="fs-file-neb">
+                <input type="file" accept="image/*,.tif,.tiff" data-layer="neb" hidden />
+                <span class="fs-file__icon">🌫️</span>
+                <span class="fs-file__txt"><strong>Nebulosa sem estrelas</strong><small id="fs-name-neb">${esc(layers.nebName) || 'JPEG, PNG ou TIFF'}</small></span>
+              </label>
+              <label class="fs-file" id="fs-file-stars">
+                <input type="file" accept="image/*,.tif,.tiff" data-layer="stars" hidden />
+                <span class="fs-file__icon">✨</span>
+                <span class="fs-file__txt"><strong>Só as estrelas</strong><small id="fs-name-stars">${esc(layers.starsName) || 'fundo preto, mesmo enquadramento'}</small></span>
+              </label>
+              <button class="fs-link" id="fs-demo">Testar com imagem de exemplo</button>
+              <div class="fs-status" id="fs-status"></div>
+            </section>
+
+            <section class="fs-sec">
+              <div class="fs-sec__title">2 · Formato</div>
+              <div class="fs-chips" id="fs-formats">
+                ${Object.entries(E.FORMATS).map(([k, f]) => `<button class="mn-layer ${params.format === k ? 'mn-layer--on' : ''}" data-format="${k}">${f.label}</button>`).join('')}
+              </div>
+            </section>
+
+            <section class="fs-sec">
+              <div class="fs-sec__title">3 · Movimento</div>
+              <div class="fs-chips" id="fs-presets">
+                ${Object.entries(E.PRESETS).map(([k, pr]) => `<button class="mn-layer" data-preset="${k}">${pr.label}</button>`).join('')}
+              </div>
+              ${SLIDERS.map((s) => `
+                <label class="fs-slider">
+                  <span class="fs-slider__head"><span>${s.label}</span><output id="fs-out-${s.k}">${s.fmt(s.from(params[s.k]))}</output></span>
+                  <input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${s.from(params[s.k])}" data-k="${s.k}" />
+                </label>`).join('')}
+              <label class="fs-check"><input type="checkbox" id="fs-smooth" ${params.smooth ? 'checked' : ''}/> Começo e fim suaves</label>
+              <button class="fs-link" id="fs-center">Ponto de fuga no centro</button>
+            </section>
+
+            <section class="fs-sec">
+              <div class="fs-sec__title">4 · Vídeo</div>
+              <button class="btn-primary" id="fs-export" disabled>🎬 Gerar vídeo</button>
+              <div class="fs-progress" id="fs-progress" hidden><div class="fs-progress__bar" id="fs-bar"></div><span id="fs-ptxt"></span><button class="fs-link" id="fs-cancel">Cancelar</button></div>
+              <div class="fs-result" id="fs-result" hidden></div>
+            </section>
+          </div>
+        </div>
+      </div>`;
+
+    const $ = (s) => root.querySelector(s);
+    const canvas = $('#fs-canvas'); const ctx = canvas.getContext('2d');
+    const preview = $('#fs-preview');
+    let playing = true; let t = 0; let last = performance.now(); let raf = 0;
+    let exporting = false; let cancelExport = false; let resultUrl = null;
+
+    $('#btn-back').addEventListener('click', () => { history.length > 1 ? history.back() : (location.hash = '#/'); });
+
+    // encaixa a prévia no espaço disponível mantendo a proporção do formato
+    function setAspect() {
+      const f = E.FORMATS[params.format];
+      const stage = root.querySelector('.fs-stage');
+      const availW = stage.clientWidth || 360;
+      const top = preview.getBoundingClientRect().top + window.scrollY;
+      const availH = Math.max(320, window.innerWidth < 900 ? window.innerHeight * 0.72 : window.innerHeight - Math.min(top, 220) - 90);
+      const k = Math.min(availW / f.w, availH / f.h);
+      preview.style.width = Math.floor(f.w * k) + 'px'; preview.style.height = Math.floor(f.h * k) + 'px';
+    }
+    window.addEventListener('resize', function onResize() { if (!canvas.isConnected) { window.removeEventListener('resize', onResize); return; } setAspect(); showVp(); });
+    function sizeCanvas() {
+      const r = preview.getBoundingClientRect();
+      const k = Math.min(window.devicePixelRatio || 1, 1.5);
+      const w = Math.max(2, Math.round(r.width * k)); const h = Math.max(2, Math.round(r.height * k));
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    }
+    function showVp() {
+      const vp = $('#fs-vp');
+      if (!scene) { vp.hidden = true; return; }
+      // posição do ponto de fuga no quadro inicial
+      const f = E.FORMATS[params.format]; const W = canvas.width; const H = canvas.height;
+      const thMax = Math.abs(params.rotation) * Math.PI / 180;
+      const bw = W * Math.cos(thMax) + H * Math.sin(thMax); const bh = W * Math.sin(thMax) + H * Math.cos(thMax);
+      const cover = Math.max(bw / scene.w, bh / scene.h);
+      const hw = bw / (2 * cover); const hh = bh / (2 * cover);
+      const V = [params.vx * scene.w, params.vy * scene.h];
+      const C = [Math.max(hw, Math.min(scene.w - hw, V[0])), Math.max(hh, Math.min(scene.h - hh, V[1]))];
+      const x = (W / 2 + (V[0] - C[0]) * cover) / W * 100; const y = (H / 2 + (V[1] - C[1]) * cover) / H * 100;
+      vp.style.left = x + '%'; vp.style.top = y + '%'; vp.hidden = !(x >= 0 && x <= 100 && y >= 0 && y <= 100);
+      void f;
+    }
+
+    function frame(now) {
+      if (!canvas.isConnected) return; // saiu da página
+      const dt = (now - last) / 1000; last = now;
+      if (scene && playing && !exporting) {
+        t += dt / params.duration;
+        if (t > 1.12) t = 0; // segura um instante no fim e recomeça
+      }
+      sizeCanvas();
+      if (scene) {
+        E.drawFrame(ctx, canvas.width, canvas.height, scene, params, Math.min(1, t));
+        $('#fs-scrub').value = String(Math.round(Math.min(1, t) * 1000));
+        $('#fs-time').textContent = `${(Math.min(1, t) * params.duration).toFixed(1).replace('.', ',')} s`;
+      } else {
+        ctx.fillStyle = '#05070d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      raf = requestAnimationFrame(frame);
+    }
+
+    function setStatus(html, cls) { const s = $('#fs-status'); s.innerHTML = html || ''; s.className = 'fs-status' + (cls ? ' fs-status--' + cls : ''); }
+
+    async function rebuild() {
+      if (!layers.neb || !layers.stars) {
+        setStatus(layers.neb || layers.stars ? 'Falta a outra camada.' : '');
+        return;
+      }
+      $('#fs-busy').hidden = false; $('#fs-empty').hidden = true;
+      await new Promise((r) => setTimeout(r, 30)); // deixa o aviso aparecer
+      try {
+        scene = E.buildScene(layers.neb, layers.stars);
+        t = 0; playing = true; $('#fs-play').textContent = '❚❚';
+        setStatus(`✓ ${scene.stars.length.toLocaleString('pt-BR')} estrelas encontradas e separadas em profundidade.${scene.aspectWarning ? '<br>⚠ As duas imagens têm proporções diferentes — confira se são do mesmo enquadramento.' : ''}`, scene.aspectWarning ? 'warn' : 'ok');
+        $('#fs-export').disabled = false;
+        showVp();
+      } catch (err) {
+        scene = null; setStatus('Não consegui preparar as camadas: ' + esc(err.message || err), 'err');
+      } finally { $('#fs-busy').hidden = true; }
+    }
+
+    root.querySelectorAll('input[type=file][data-layer]').forEach((inp) => inp.addEventListener('change', async () => {
+      const file = inp.files && inp.files[0]; if (!file) return;
+      const which = inp.dataset.layer;
+      setStatus('Lendo ' + esc(file.name) + '…');
+      try {
+        const bmp = await E.fileToBitmap(file);
+        layers[which] = bmp; layers[which + 'Name'] = file.name;
+        $('#fs-name-' + which).textContent = file.name;
+        $('#fs-file-' + which).classList.add('fs-file--ok');
+        await rebuild();
+      } catch (err) { setStatus('Não consegui abrir ' + esc(file.name) + ': ' + esc(err.message || err), 'err'); }
+      inp.value = '';
+    }));
+
+    $('#fs-demo').addEventListener('click', async () => {
+      const d = E.demoLayers();
+      layers = { neb: d.neb, stars: d.stars, nebName: 'exemplo (nebulosa)', starsName: 'exemplo (estrelas)' };
+      $('#fs-name-neb').textContent = layers.nebName; $('#fs-name-stars').textContent = layers.starsName;
+      $('#fs-file-neb').classList.add('fs-file--ok'); $('#fs-file-stars').classList.add('fs-file--ok');
+      await rebuild();
+    });
+
+    root.querySelectorAll('[data-format]').forEach((b) => b.addEventListener('click', () => {
+      params.format = b.dataset.format; save();
+      root.querySelectorAll('[data-format]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
+      setAspect(); requestAnimationFrame(showVp);
+    }));
+
+    function syncSliders() {
+      SLIDERS.forEach((s) => {
+        const inp = root.querySelector(`input[data-k="${s.k}"]`); inp.value = s.from(params[s.k]);
+        $('#fs-out-' + s.k).textContent = s.fmt(s.from(params[s.k]));
+      });
+      $('#fs-smooth').checked = !!params.smooth;
+    }
+    root.querySelectorAll('input[data-k]').forEach((inp) => inp.addEventListener('input', () => {
+      const s = SLIDERS.find((x) => x.k === inp.dataset.k);
+      params[s.k] = s.to(Number(inp.value)); save();
+      $('#fs-out-' + s.k).textContent = s.fmt(Number(inp.value));
+      if (s.k === 'rotation') showVp();
+    }));
+    $('#fs-smooth').addEventListener('change', (e) => { params.smooth = e.target.checked; save(); });
+    root.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+      const pr = E.PRESETS[b.dataset.preset];
+      Object.keys(pr).forEach((k) => { if (k !== 'label') params[k] = pr[k]; });
+      save(); syncSliders(); t = 0; playing = true; $('#fs-play').textContent = '❚❚'; showVp();
+      root.querySelectorAll('[data-preset]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
+    }));
+    $('#fs-center').addEventListener('click', () => { params.vx = 0.5; params.vy = 0.5; save(); t = 0; showVp(); });
+
+    preview.addEventListener('click', (e) => {
+      if (!scene) return;
+      const r = canvas.getBoundingClientRect();
+      const x = (e.clientX - r.left) * (canvas.width / r.width); const y = (e.clientY - r.top) * (canvas.height / r.height);
+      Object.assign(params, E.pickVanishing(canvas.width, canvas.height, scene, params, x, y)); save();
+      t = 0; playing = true; $('#fs-play').textContent = '❚❚'; showVp();
+    });
+
+    $('#fs-play').addEventListener('click', () => { playing = !playing; $('#fs-play').textContent = playing ? '❚❚' : '▶'; if (playing && t >= 1) t = 0; });
+    $('#fs-restart').addEventListener('click', () => { t = 0; playing = true; $('#fs-play').textContent = '❚❚'; });
+    $('#fs-scrub').addEventListener('input', (e) => { t = Number(e.target.value) / 1000; playing = false; $('#fs-play').textContent = '▶'; });
+
+    $('#fs-cancel').addEventListener('click', () => { cancelExport = true; });
+    $('#fs-export').addEventListener('click', async () => {
+      if (!scene || exporting) return;
+      exporting = true; cancelExport = false;
+      const btn = $('#fs-export'); btn.disabled = true;
+      $('#fs-result').hidden = true; $('#fs-progress').hidden = false;
+      const bar = $('#fs-bar'); const ptxt = $('#fs-ptxt');
+      const t0 = performance.now();
+      try {
+        const out = await E.exportVideo(scene, Object.assign({}, params), {
+          fps: 30,
+          isCancelled: () => cancelExport,
+          onProgress: (f) => { bar.style.width = (f * 100).toFixed(1) + '%'; ptxt.textContent = `Gerando… ${Math.round(f * 100)}%`; },
+        });
+        if (resultUrl) URL.revokeObjectURL(resultUrl);
+        resultUrl = URL.createObjectURL(out.blob);
+        const fmt = E.FORMATS[params.format];
+        const name = `voo-${(layers.nebName || 'nebulosa').replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '-').slice(0, 40)}-${params.format.replace(':', 'x')}.${out.ext}`;
+        const file = new File([out.blob], name, { type: out.mime });
+        const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+        const res = $('#fs-result');
+        res.innerHTML = `
+          <video src="${resultUrl}" controls loop muted playsinline></video>
+          <div class="fs-result__meta">${fmt.w}×${fmt.h} · ${params.duration}s · ${(out.blob.size / 1048576).toFixed(1).replace('.', ',')} MB · ${out.ext.toUpperCase()} · pronto em ${((performance.now() - t0) / 1000).toFixed(0)}s</div>
+          ${out.ext !== 'mp4' ? '<div class="fs-status fs-status--warn">Este navegador só gerou WebM. O Instagram prefere MP4: no Chrome do computador sai em MP4.</div>' : ''}
+          <div class="fs-result__actions">
+            ${canShare ? '<button class="btn-primary" id="fs-share">Compartilhar…</button>' : ''}
+            <a class="btn-secondary fs-dl" href="${resultUrl}" download="${esc(name)}">⬇ Baixar vídeo</a>
+          </div>`;
+        res.hidden = false;
+        const sh = res.querySelector('#fs-share');
+        if (sh) sh.addEventListener('click', () => navigator.share({ files: [file] }).catch(() => {}));
+      } catch (err) {
+        if (String(err && err.message) !== 'cancelado') {
+          const res = $('#fs-result'); res.hidden = false;
+          res.innerHTML = `<div class="fs-status fs-status--err">Não consegui gerar o vídeo: ${esc(err.message || err)}</div>`;
+        }
+      } finally {
+        exporting = false; btn.disabled = false; $('#fs-progress').hidden = true;
+      }
+    });
+
+    setAspect();
+    if (layers.neb && layers.stars && !scene) rebuild();
+    else if (scene) { $('#fs-empty').hidden = true; $('#fs-export').disabled = false; setStatus(`✓ ${scene.stars.length.toLocaleString('pt-BR')} estrelas prontas.`, 'ok'); requestAnimationFrame(showVp); }
+    if (layers.neb) $('#fs-file-neb').classList.add('fs-file--ok');
+    if (layers.stars) $('#fs-file-stars').classList.add('fs-file--ok');
+    raf = requestAnimationFrame(frame);
+    void raf;
+  }
+
+  return { render };
+})();
