@@ -8,6 +8,9 @@ window.DeepView = (function () {
   const EXCLUDE_IDS = new Set(['SOL', 'LUA']);
   let filter = null;
   let sort = 'recent';
+  // 'sky' = navegar pelo céu (padrão), 'grid' = galeria
+  let mode = (function () { try { return localStorage.getItem('s30-deep-mode') || 'sky'; } catch (e) { return 'sky'; } })();
+  function setMode(m) { mode = m; try { localStorage.setItem('s30-deep-mode', m); } catch (e) { /* sem storage */ } }
 
   function esc(str) {
     return String(str == null ? '' : str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -31,6 +34,7 @@ window.DeepView = (function () {
   }
 
   function render(root, ctx) {
+    if (mode === 'sky' && window.DeepSkyNav) return renderSky(root, ctx);
     const all = entries(ctx.objects, ctx.photosByObject);
     const totalPhotos = all.reduce((a, e) => a + e.ph.length, 0);
     const totalSecs = all.reduce((a, e) => a + e.secs, 0);
@@ -48,7 +52,10 @@ window.DeepView = (function () {
         <button class="detail-back" id="btn-back">← Voltar ao catálogo</button>
         <div class="mw-head">
           <h1 class="detail-title__name">✨ Espaço profundo</h1>
-          <button class="btn-primary" id="dp-add">+ Foto</button>
+          <div class="dp-head-actions">
+            ${modeToggle()}
+            <button class="btn-primary" id="dp-add">+ Foto</button>
+          </div>
         </div>
         ${all.length ? `
         <div class="mw-stats">
@@ -83,8 +90,7 @@ window.DeepView = (function () {
         <div class="panel mw-empty"><p>Nenhuma foto de espaço profundo ainda. Abra um objeto do catálogo (ou use + Foto) e envie a primeira: JPEG, TIFF ou o FITS do Seestar.</p></div>`}
       </div>`;
 
-    root.querySelector('#btn-back').addEventListener('click', () => { location.hash = '#/'; });
-    root.querySelector('#dp-add').addEventListener('click', ctx.onAddPhoto);
+    wireHead(root, ctx);
     root.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.f || null; render(root, ctx); }));
     const so = root.querySelector('#dp-sort');
     if (so) so.addEventListener('change', () => { sort = so.value; render(root, ctx); });
@@ -92,6 +98,43 @@ window.DeepView = (function () {
       const open = () => { location.hash = '#/object/' + encodeURIComponent(el.dataset.id); };
       el.addEventListener('click', open);
       el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') open(); });
+    });
+  }
+
+  function modeToggle() {
+    return `<div class="dp-mode" role="tablist" aria-label="Modo de ver">
+      <button class="dp-mode__btn ${mode === 'sky' ? 'dp-mode__btn--on' : ''}" data-mode="sky" role="tab" aria-selected="${mode === 'sky'}">🌌 Navegar</button>
+      <button class="dp-mode__btn ${mode === 'grid' ? 'dp-mode__btn--on' : ''}" data-mode="grid" role="tab" aria-selected="${mode === 'grid'}">▦ Galeria</button>
+    </div>`;
+  }
+
+  function wireHead(root, ctx) {
+    root.querySelector('#btn-back').addEventListener('click', () => { location.hash = '#/'; });
+    root.querySelector('#dp-add').addEventListener('click', ctx.onAddPhoto);
+    root.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.mode === mode) return;
+      setMode(b.dataset.mode); render(root, ctx);
+    }));
+  }
+
+  function renderSky(root, ctx) {
+    root.innerHTML = `
+      <div class="detail-view dp-view dp-view--sky">
+        <div class="dp-sky-head">
+          <button class="detail-back" id="btn-back">← Voltar</button>
+          <h1 class="detail-title__name">✨ Espaço profundo</h1>
+          <div class="dp-head-actions">
+            ${modeToggle()}
+            <button class="btn-primary" id="dp-add">+ Foto</button>
+          </div>
+        </div>
+        <div class="dp-sky" id="dp-sky"></div>
+      </div>`;
+    wireHead(root, ctx);
+    window.DeepSkyNav.render(root.querySelector('#dp-sky'), {
+      objects: ctx.objects,
+      photosByObject: ctx.photosByObject,
+      onOpenObject: ctx.onOpenObject || ((id) => { location.hash = '#/object/' + encodeURIComponent(id); }),
     });
   }
 

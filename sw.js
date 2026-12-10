@@ -42,6 +42,7 @@ const APP_SHELL = [
   './js/moon-view.js',
   './js/fits-decode.js',
   './js/deep-view.js',
+  './js/deep-sky-nav.js',
   './js/solar.js',
   './js/sun-view.js',
   './js/sky-data.js',
