@@ -14,6 +14,7 @@ window.App = (function () {
   async function init() {
     try {
       await window.Catalog.seedIfEmpty();
+      try { if (await window.Catalog.fixSeed()) setTimeout(kickSync, 4000); } catch (e) { /* segue */ }
       await window.DB.dedupePhotos();
       await refreshData();
       wireGlobalEvents();

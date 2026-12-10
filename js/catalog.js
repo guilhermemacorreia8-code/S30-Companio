@@ -20,7 +20,8 @@ window.Catalog = (function () {
     { id: 'M51', catalog: 'M51', commonName: 'Galáxia Redemoinho', type: 'galaxia', constellation: 'Canes Venatici', ra: '13h29m52s', dec: '+47°11′43″', magnitude: 8.4, sizeArcmin: 11 },
     { id: 'M81', catalog: 'M81', commonName: 'Galáxia de Bode', type: 'galaxia', constellation: 'Ursa Major', ra: '09h55m33s', dec: '+69°03′55″', magnitude: 6.9, sizeArcmin: 27 },
     { id: 'M101', catalog: 'M101', commonName: 'Galáxia do Cata-vento', type: 'galaxia', constellation: 'Ursa Major', ra: '14h03m12s', dec: '+54°20′57″', magnitude: 7.9, sizeArcmin: 29 },
-    { id: 'NGC7000', catalog: 'NGC 7000', commonName: 'Nebulosa Pelicano', type: 'nebulosa', constellation: 'Cygnus', ra: '20h58m48s', dec: '+44°20′00″', magnitude: 4.0, sizeArcmin: 120 },
+    { id: 'NGC7000', catalog: 'NGC 7000', commonName: 'Nebulosa América do Norte', type: 'nebulosa', constellation: 'Cygnus', ra: '20h58m48s', dec: '+44°20′00″', magnitude: 4.0, sizeArcmin: 120 },
+    { id: 'IC5070', catalog: 'IC 5070', commonName: 'Nebulosa Pelicano', type: 'nebulosa', constellation: 'Cygnus', ra: '20h50m48s', dec: '+44°21′00″', magnitude: 8.0, sizeArcmin: 60 },
     { id: 'NGC6960', catalog: 'NGC 6960', commonName: 'Nebulosa do Véu', type: 'nebulosa', constellation: 'Cygnus', ra: '20h45m38s', dec: '+30°42′30″', magnitude: 7.0, sizeArcmin: 70 },
     { id: 'IC434', catalog: 'IC 434', commonName: 'Cabeça de Cavalo', type: 'nebulosa', constellation: 'Orion', ra: '05h40m59s', dec: '-02°27′30″', magnitude: 6.8, sizeArcmin: 30 },
     { id: 'ETACAR', catalog: 'NGC 3372', commonName: 'Nebulosa de Carina', type: 'nebulosa', constellation: 'Carina', ra: '10h45m08s', dec: '-59°52′04″', magnitude: 1.0, sizeArcmin: 120 },
@@ -29,6 +30,28 @@ window.Catalog = (function () {
     { id: 'JUPITER', catalog: '—', commonName: 'Júpiter', type: 'planeta', constellation: '—', ra: '—', dec: '—', magnitude: -2.9, sizeArcmin: null },
     { id: 'SATURNO', catalog: '—', commonName: 'Saturno', type: 'planeta', constellation: '—', ra: '—', dec: '—', magnitude: 0.5, sizeArcmin: null },
   ];
+
+  /**
+   * Correções no catálogo semente pra quem já tem os alvos gravados.
+   * NGC 7000 é a Nebulosa América do Norte (a Pelicano é a vizinha IC 5070).
+   * Só troca se o nome ainda for o antigo da semente (não mexe em nome que você editou).
+   */
+  async function fixSeed() {
+    const all = await window.DB.getAllObjects();
+    if (!all.length) return false;
+    let changed = false;
+    const ngc = all.find((o) => o.id === 'NGC7000');
+    if (ngc && ngc.commonName === 'Nebulosa Pelicano') {
+      // touch: a correção vale como edição, pra ir pra nuvem e chegar nos outros aparelhos
+      await window.DB.upsertObject({ ...ngc, commonName: 'Nebulosa América do Norte', wikiExtract: null, wikiUrl: null });
+      changed = true;
+    }
+    if (!all.some((o) => o.id === 'IC5070' || String(o.catalog || '').replace(/\s/g, '').toUpperCase() === 'IC5070')) {
+      await window.DB.upsertObject(SEED.find((o) => o.id === 'IC5070'), { touch: false });
+      changed = true;
+    }
+    return changed;
+  }
 
   function seedIfEmpty() {
     return window.DB.getAllObjects().then((existing) => {
@@ -176,5 +199,5 @@ window.Catalog = (function () {
     return Math.round((sizeArcmin / S30_FOV_ARCMIN.height) * 100);
   }
 
-  return { SEED, seedIfEmpty, findById, createCustomObject, resolveOrCreate, deleteObject, mergeObjects,getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
+  return { SEED, seedIfEmpty, fixSeed, findById, createCustomObject, resolveOrCreate, deleteObject, mergeObjects,getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
 })();
