@@ -1952,3 +1952,6 @@ label.fs-slider[hidden] { display: none; }
 .sn-cmp .mn-layers { gap: 6px; }
 .sn-cmp .mn-layer { font-size: 12px; padding: 5px 10px; }
 .sn-cmp__disc { margin-top: auto; }
+/* Lua: aviso de data que não bate com a fase */
+.mn-datefix { margin: 12px 0; padding: 12px 14px; border-radius: 10px; background: rgba(232,179,90,.08); border: 1px solid rgba(232,179,90,.4); font-size: 14px; line-height: 1.5; }
+.mn-datefix__btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

@@ -90,7 +90,36 @@ window.MoonSolver = (function () {
     return { lat0: st.libLat, lon0: st.libLon, sunLat: 0, sunLon: 90 - st.colong };
   }
 
+  // mapa real de albedo (MoonAlbedo, de uma foto de Lua cheia); os círculos acima ficam de reserva
+  let ALB = null;
+  function albMap() {
+    if (ALB !== null) return ALB;
+    const M = window.MoonAlbedo;
+    if (!M) { ALB = false; return ALB; }
+    const bin = atob(M.data); const a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    ALB = Object.assign({}, M, { a });
+    return ALB;
+  }
+
   function albedo(lat, lon) {
+    const M = albMap();
+    if (M) {
+      const fa = (lat - M.lat0) / M.step; const fb = (lon - M.lon0) / M.step;
+      const a0 = Math.floor(fa); const b0 = Math.floor(fb);
+      if (a0 >= 0 && b0 >= 0 && a0 + 1 < M.nLat && b0 + 1 < M.nLon) {
+        const g = (aa, bb) => M.a[aa * M.nLon + bb];
+        const q = [g(a0, b0), g(a0, b0 + 1), g(a0 + 1, b0), g(a0 + 1, b0 + 1)];
+        if (q[0] && q[1] && q[2] && q[3]) {
+          const ta = fa - a0; const tb = fb - b0;
+          return ((q[0] * (1 - tb) + q[1] * tb) * (1 - ta) + (q[2] * (1 - tb) + q[3] * tb) * ta) / 230;
+        }
+      }
+    }
+    return albedoCircles(lat, lon);
+  }
+
+  function albedoCircles(lat, lon) {
     const v = vec(lat, lon);
     let a = 1;
     for (const m of DARK) {
@@ -263,10 +292,107 @@ window.MoonSolver = (function () {
     return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(blob); });
   }
 
-  /** Reconhece a Lua. st = Lunar.state(instante); eclipse = Lunar.eclipseAt(...) */
+  /** Ângulo paraláctico (q) e do eixo norte da Lua (P), em graus, pro instante e local. */
+  function skyAngles(date, lat, lon) {
+    const A = window.Astronomy; if (!A || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const o = new A.Observer(lat, lon, 0);
+    const eq = A.Equator(A.Body.Moon, date, o, true, true);
+    const H = ((A.SiderealTime(date) + lon / 15 - eq.ra) * 15) * D; const dec = eq.dec * D; const ph = lat * D;
+    const q = Math.atan2(Math.sin(H), Math.tan(ph) * Math.cos(dec) - Math.sin(dec) * Math.cos(H)) / D;
+    const ax = A.RotationAxis(A.Body.Moon, date); const ap = ax.ra * 15 * D; const dp = ax.dec * D; const a = eq.ra * 15 * D;
+    const P = Math.atan2(Math.cos(dp) * Math.sin(ap - a), Math.sin(dp) * Math.cos(dec) - Math.cos(dp) * Math.sin(dec) * Math.cos(ap - a)) / D;
+    return { q, P, base: ((q - P) % 360 + 360) % 360 };
+  }
+
+  /** Grades do modelo: albedo (depende só da libração) e direção de cada ponto (pra iluminar por colongitude). */
+  function modelGrids(lat0, lon0, N) {
+    const alb = new Float32Array(N * N).fill(NaN);
+    const vx = new Float32Array(N * N); const vy = new Float32Array(N * N); const vz = new Float32Array(N * N); const ze = new Float32Array(N * N);
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const X = ((i + 0.5) / N) * 2 - 1; const Y = ((j + 0.5) / N) * 2 - 1;
+      const ll = inverseOrtho(X, -Y, lat0, lon0);
+      if (!ll) continue;
+      const k = j * N + i; const v = vec(ll.lat, ll.lon);
+      alb[k] = albedo(ll.lat, ll.lon); vx[k] = v[0]; vy[k] = v[1]; vz[k] = v[2];
+      ze[k] = Math.sqrt(Math.max(0, 1 - X * X - Y * Y)); // cosseno do ângulo de visada
+    }
+    return { N, alb, vx, vy, vz, ze };
+  }
+
+  /** Iluminação do modelo pra uma colongitude (fullyLit: eclipse/cheia → tudo aceso). */
+  function litGrid(m, colong, fullyLit) {
+    const sun = vec(0, 90 - colong);
+    const g = new Float32Array(m.N * m.N);
+    for (let k = 0; k < g.length; k++) {
+      if (m.alb[k] !== m.alb[k]) { g[k] = NaN; continue; }
+      const mu = m.vx[k] * sun[0] + m.vy[k] * sun[1] + m.vz[k] * sun[2];
+      // Lommel–Seeliger: brilho cai aos poucos até o terminador (como na Lua de verdade)
+      g[k] = fullyLit ? 1 : (mu <= 0 ? 0 : Math.min(1, (2 * mu) / (mu + Math.max(0.05, m.ze[k]))));
+    }
+    return g;
+  }
+
+  /**
+   * Nota de um encaixe: correlação do brilho (lado aceso + mares) e, à parte, correlação só
+   * dos mares dentro da parte acesa — é ela que separa espelhado/não espelhado e crescente/minguante.
+   */
+  function score(samples, m, lit, theta, mirror) {
+    const N = m.N; const c = Math.cos(theta * D); const s = Math.sin(theta * D);
+    let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    let n2 = 0, ta = 0, tb = 0, taa = 0, tbb = 0, tab = 0;
+    for (const [u, v, o, on] of samples) {
+      let X = u * c + v * s; const Y = -u * s + v * c;
+      if (mirror) X = -X;
+      const i = Math.floor(((X + 1) / 2) * N); const j = Math.floor(((Y + 1) / 2) * N);
+      if (i < 0 || j < 0 || i >= N || j >= N) continue;
+      const k = j * N + i; const L = lit[k];
+      if (L !== L) continue;
+      const a = m.alb[k]; const p = a * L;
+      n++; sa += o; sb += p; saa += o * o; sbb += p * p; sab += o * p;
+      // mares: só onde a FOTO está acesa (não depende da fase suposta)
+      if (on) { n2++; ta += o; tb += a; taa += o * o; tbb += a * a; tab += o * a; }
+    }
+    const corr = (k, x, y, xx, yy, xy) => {
+      if (k < 30) return 0;
+      const cov = xy - (x * y) / k; const va = xx - (x * x) / k; const vb = yy - (y * y) / k;
+      return va > 0 && vb > 0 ? cov / Math.sqrt(va * vb) : 0;
+    };
+    const cAll = n < 30 ? -1 : corr(n, sa, sb, saa, sbb, sab);
+    const cMar = corr(n2, ta, tb, taa, tbb, tab);
+    return { c: cAll, cm: cMar, t: cAll + 0.8 * cMar };
+  }
+
+  /** Instantes (do mais recente pra trás, até `days` dias antes de `before` + 1 dia) em que a colongitude vale `colong`. */
+  function datesForColong(colong, before, days) {
+    const L = window.Lunar; const t0 = before.getTime() + 86400000; const H6 = 6 * 3600000;
+    const diff = (t) => L.norm180(L.state(new Date(t)).colong - colong);
+    const out = [];
+    let prev = diff(t0);
+    for (let t = t0 - H6; t > t0 - days * 86400000; t -= H6) {
+      const d = diff(t);
+      // a colongitude cresce ~12°/dia: cruzamento de - pra + entre t e t+6h
+      if (d <= 0 && prev > 0 && prev - d < 60) {
+        let a = t; let b = t + H6;
+        for (let k = 0; k < 14; k++) { const mid = (a + b) / 2; if (diff(mid) <= 0) a = mid; else b = mid; }
+        out.push(new Date((a + b) / 2));
+        t -= 20 * 86400000; // pula pro mês anterior
+        prev = diff(t - H6 + H6);
+        continue;
+      }
+      prev = d;
+    }
+    return out;
+  }
+
+  /**
+   * Reconhece a Lua sozinho. Não confia cegamente na data: lê a fase (colongitude) na própria foto,
+   * e se não bater com a data informada, estima a data certa e usa a libração dela.
+   * st = Lunar.state(data da foto, local); eclipse = Lunar.eclipseAt(...)
+   */
   async function solve(blob, st, eclipse, onStatus, opts) {
     opts = opts || {};
     const status = onStatus || (() => {});
+    const tick = () => new Promise((r) => setTimeout(r, 0));
     status('Lendo a foto…');
     const img = await loadImage(blob);
     const W = img.width; const H = img.height;
@@ -280,18 +406,23 @@ window.MoonSolver = (function () {
     for (let i = 0, k = 0; i < data.length; i += 4, k++) lum[k] = Math.max(data[i], data[i + 1], data[i + 2]);
 
     status('Procurando o disco da Lua…');
-    await new Promise((r) => setTimeout(r, 0));
+    await tick();
     const eclDim = !!(eclipse && eclipse.stage !== 'penumbral');
-    const disk = detectDisk(lum, w, h, eclDim ? 0.3 : Math.max(0.05, st.illum / 100));
+    // eclipse (até o penumbral): a sombra da Terra imita uma fase — vale a data, e o encaixe usa só os mares acesos
+    const eclAny = !!eclipse;
+    const dateKnown = !!opts.dateKnown || eclAny;
+    // primeira passada sem supor fase (a data pode estar errada); se falhar, usa a fase da data
+    let disk = detectDisk(lum, w, h, 0.05);
+    if (!disk || disk.arc < 0.2) disk = detectDisk(lum, w, h, eclDim ? 0.3 : Math.max(0.05, st.illum / 100)) || disk;
     if (!disk) return { ok: false, reason: 'sem-disco' };
 
-    status('Comparando com o mapa da Lua…');
-    await new Promise((r) => setTimeout(r, 0));
-    const geo = geometry(st);
-    const fullyLit = eclDim || st.illum > 96;
-    const N = 128;
-    const grid = predictedGrid(geo, fullyLit, N);
-    // amostras dentro do disco, com o brilho observado
+    // amostras dentro do disco, de uma cópia suavizada (os mares contam; crateras pequenas viram ruído)
+    const bc = document.createElement('canvas'); bc.width = w; bc.height = h;
+    const bg = bc.getContext('2d', { willReadFrequently: true });
+    bg.filter = `blur(${Math.max(1, Math.round(disk.r / 25))}px)`; bg.drawImage(img, 0, 0, w, h);
+    const bd = bg.getImageData(0, 0, w, h).data;
+    const blum = new Uint8Array(w * h);
+    for (let i = 0, k = 0; i < bd.length; i += 4, k++) blum[k] = Math.max(bd[i], bd[i + 1], bd[i + 2]);
     const samples = [];
     const step = Math.max(1, disk.r / 34);
     for (let y = disk.cy - disk.r; y <= disk.cy + disk.r; y += step) {
@@ -300,54 +431,130 @@ window.MoonSolver = (function () {
         if (u * u + v * v > 0.9) continue;
         const xi = Math.round(x); const yi = Math.round(y);
         if (xi < 0 || yi < 0 || xi >= w || yi >= h) continue;
-        samples.push([u, v, lum[yi * w + xi]]);
+        samples.push([u, v, blum[yi * w + xi]]);
       }
     }
-    // Lua toda iluminada (cheia/eclipse): tira o degradê suave (sombra da Terra, vinheta)
-    // e fica só o desenho dos mares
+    // fração acesa observada (pra saber se é cheia)
+    const sorted = samples.map((s) => s[2]).sort((a, b) => a - b);
+    const hi = sorted[Math.floor(sorted.length * 0.9)] || 1;
+    // marca as amostras acesas de verdade (longe do terminador, onde a sombra engana)
+    samples.forEach((s) => { s[3] = s[2] > hi * 0.4 ? 1 : 0; });
+    const litFrac = samples.filter((s) => s[2] > hi * 0.25).length / Math.max(1, samples.length);
+    const fullyLit = eclAny || litFrac > 0.97;
     if (fullyLit) detrend(samples);
-    const scores = [];
-    for (const mirror of (opts.mirror == null ? [false, true] : [!!opts.mirror])) {
-      for (let t = 0; t < 360; t += 3) scores.push({ t, mirror, c: correlate(samples, grid, N, t, mirror) });
-    }
-    scores.sort((a, b) => b.c - a.c);
-    let best = scores[0];
-    // refina
-    for (let dt = -3; dt <= 3; dt += 0.5) {
-      const t = (best.t + dt + 360) % 360;
-      const c = correlate(samples, grid, N, t, best.mirror);
-      if (c > best.c) best = { t, mirror: best.mirror, c };
-    }
-    // espelhar só se for claramente melhor (câmeras e o S30 não espelham)
-    if (best.mirror && opts.mirror == null) {
-      const nm = scores.find((s) => !s.mirror);
-      if (nm && best.c - nm.c < 0.08) {
-        best = nm;
-        for (let dt = -3; dt <= 3; dt += 0.5) {
-          const t = (nm.t + dt + 360) % 360;
-          const c = correlate(samples, grid, N, t, false);
-          if (c > best.c) best = { t, mirror: false, c };
+
+    status('Lendo a fase e comparando com o mapa da Lua…');
+    await tick();
+    const N = 128;
+    let model = modelGrids(st.libLat, st.libLon, N);
+    const pref = opts.mirror;
+    // pista física: com data e local, o giro esperado de uma foto crua do S30 (altazimutal, "cima" = zênite)
+    // é o ângulo paraláctico menos o ângulo do eixo da Lua. Mais as calibrações aprendidas das fotos anteriores.
+    const angDist0 = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+    const priors = (opts.priors || []).filter((p) => Number.isFinite(p.theta));
+    const bonus = (mirror, t) => {
+      let b = pref != null && mirror === pref ? 0.02 : 0;
+      for (const p of priors) if (p.mirror === mirror && t != null && angDist0(t, p.theta) < 15) b = Math.max(b, p.w * (1 - angDist0(t, p.theta) / 15));
+      return b;
+    };
+    const val = (r) => (eclAny ? r.cm : r.t);
+    // data confiável (EXIF/horário informado): a fase vem dela (só um ajuste fino); senão, lê a fase na foto
+    const colongs = fullyLit ? [st.colong]
+      : dateKnown ? [-10, -5, 0, 5, 10].map((d) => (st.colong + d + 360) % 360)
+        : Array.from({ length: 72 }, (_, k) => k * 5).filter((c) => c < 252 || c > 288);
+    const cands = [];
+    for (const colong of colongs) {
+      const lit = litGrid(model, colong, fullyLit);
+      for (const mirror of [false, true]) {
+        for (let t = 0; t < 360; t += 4) {
+          const r = score(samples, model, lit, t, mirror);
+          cands.push({ colong, t, mirror, c: r.c, cm: r.cm, s: val(r) + bonus(mirror, t) });
         }
       }
+      if (cands.length % 2000 < 200) await tick();
     }
+    cands.sort((a, b) => b.s - a.s);
+
+    // refina os melhores candidatos distintos
     const angDist = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-    const second = scores.find((s) => s.mirror === best.mirror && angDist(s.t, best.t) > 30);
-    const margin = second ? best.c - second.c : 1;
-    const confident = best.c > 0.35 && margin > 0.05 && disk.arc > 0.25;
+    // alternativas de verdade: outro espelhamento, outro giro, ou crescente × minguante
+    const waxing = (c) => c < 180;
+    const distinct = (a, b) => a.mirror !== b.mirror || angDist(a.t, b.t) > 20 || waxing(a.colong) !== waxing(b.colong);
+    const top = [];
+    for (const c of cands) { if (top.every((x) => distinct(x, c))) top.push(c); if (top.length >= 4) break; }
+    const refine = (cand, m) => {
+      let best = cand;
+      const cs = fullyLit ? [cand.colong] : [-4, -2, 0, 2, 4].map((d) => cand.colong + d);
+      for (const colong of cs) {
+        const lit = litGrid(m, colong, fullyLit);
+        for (let dt = -4; dt <= 4; dt += 0.5) {
+          const t = (cand.t + dt + 360) % 360;
+          const r = score(samples, m, lit, t, cand.mirror);
+          const sc = val(r) + bonus(cand.mirror, t);
+          if (sc > best.s) best = { colong: (colong + 360) % 360, t, mirror: cand.mirror, c: r.c, cm: r.cm, s: sc };
+        }
+      }
+      return best;
+    };
+    const uniq = (arr) => { const out = []; arr.forEach((c) => { if (out.every((x) => distinct(x, c))) out.push(c); }); return out; };
+    let ranked = uniq(top.map((c) => refine(c, model)).sort((a, b) => b.s - a.s));
+    let best = ranked[0];
+
+    // a data bate com a fase da foto?
+    let when = st.date; let dateOk = true; let estDate = null;
+    if (!fullyLit && !dateKnown && Math.abs(window.Lunar.norm180(best.colong - st.colong)) > 22) {
+      dateOk = false;
+      // mesma fase acontece todo mês; a libração (o "balanço" da Lua) muda e desloca tudo alguns graus.
+      // Testa a mesma fase em cada mês do último ano e fica com a que encaixa melhor nos mares.
+      status('A data não bate com a fase da foto: procurando o mês que encaixa…');
+      await tick();
+      const dates = datesForColong(best.colong, new Date(st.date), 400);
+      let bestDate = null;
+      for (const d of dates) {
+        const sd = window.Lunar.state(d);
+        const m2 = modelGrids(sd.libLat, sd.libLon, N);
+        const cands2 = uniq(top.map((c) => refine(c, m2)).sort((a, b) => b.s - a.s));
+        if (!bestDate || cands2[0].s > bestDate.ranked[0].s) bestDate = { d, model: m2, ranked: cands2 };
+        await tick();
+      }
+      if (bestDate) {
+        estDate = bestDate.d; when = estDate; model = bestDate.model;
+        ranked = bestDate.ranked; best = ranked[0];
+      }
+    }
+    const stUse = when === st.date ? st : window.Lunar.state(when);
+    // onde a foto mostra superfície de verdade (nem noite lunar nem sombra de eclipse): só ali vão nomes
+    const VG = 32; let vis = '';
+    for (let j = 0; j < VG; j++) for (let i = 0; i < VG; i++) {
+      const x = Math.round(disk.cx + ((i + 0.5) / VG * 2 - 1) * disk.r); const y = Math.round(disk.cy + ((j + 0.5) / VG * 2 - 1) * disk.r);
+      vis += x >= 0 && y >= 0 && x < w && y < h && blum[y * w + x] > hi * 0.2 ? '1' : '0';
+    }
+    const second = ranked[1];
+    const margin = second ? best.s - second.s : 1;
+    const confident = (eclAny ? best.cm > 0.35 : best.c > 0.3) && margin > 0.06 && disk.arc > 0.2;
     return {
       ok: true,
       solution: {
-        version: 1,
+        version: 2,
         cx: disk.cx / scale, cy: disk.cy / scale, r: disk.r / scale,
         theta: Math.round(best.t * 10) / 10, mirror: best.mirror,
         imgW: W, imgH: H,
-        score: Math.round(best.c * 100) / 100, margin: Math.round(margin * 100) / 100, arc: Math.round(disk.arc * 100) / 100,
-        confident, auto: true, solvedAt: new Date().toISOString(),
+        // geometria usada no desenho (libração da data válida + colongitude lida na foto)
+        geo: { lat0: stUse.libLat, lon0: stUse.libLon, sunLat: 0, sunLon: 90 - (fullyLit ? stUse.colong : best.colong) },
+        colong: Math.round((fullyLit ? stUse.colong : best.colong) * 10) / 10,
+        dateOk, estDate: estDate ? estDate.toISOString() : null, forDate: new Date(st.date).toISOString(),
+        score: Math.round(best.c * 100) / 100, maria: Math.round(best.cm * 100) / 100,
+        margin: Math.round(margin * 100) / 100, arc: Math.round(disk.arc * 100) / 100,
+        vis, confident, auto: true, solvedAt: new Date().toISOString(),
       },
     };
   }
 
   // ---------- 4. desenho ----------
+
+  // só as principais (o resto poluía e ficava ilegível)
+  const MAIN_FEATURES = new Set(['Copérnico', 'Tycho', 'Platão', 'Kepler', 'Aristarco', 'Clávio', 'Ptolomeu', 'Teófilo', 'Posidônio', 'Langreno', 'Petávio', 'Grimaldi', 'Gassendi', 'Proclo', 'Arquimedes', 'Schickard', 'Sinus Iridum']);
+  const MAIN_MARIA = new Set(['Mar da Chuva', 'Mar da Serenidade', 'Mar da Tranquilidade', 'Mar das Crises', 'Mar da Fecundidade', 'Mar do Néctar', 'Oceano das Tempestades', 'Mar das Nuvens', 'Mar dos Humores', 'Mar do Frio']);
 
   const LAYERS = [
     ['mares', 'Mares'], ['composicao', 'Composição'], ['crateras', 'Crateras'], ['pousos', 'Pousos'], ['grade', 'Grade'], ['terminador', 'Dia/noite'],
@@ -362,7 +569,7 @@ window.MoonSolver = (function () {
   function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
 
   function buildSvg(sol, st, layers) {
-    const geo = geometry(st);
+    const geo = sol.geo || geometry(st);
     const u = sol.r / 260;
     const fs = Math.max(9, 11 * u);
     const sun = vec(geo.sunLat, geo.sunLon);
@@ -413,29 +620,74 @@ window.MoonSolver = (function () {
         if (pts.length > 8) parts.push(`<polygon class="mo-comp" points="${pts.join(' ')}" fill="${COMP_COLOR[COMP[m.name][0]]}"/>`);
       });
     }
+    const R = sol.r;
+    // tamanho pelo disco, mas aproveitando a área preta quando a Lua ocupa pouco da foto
+    const imgMin = Math.min(sol.imgW, sol.imgH);
+    const fsM = Math.max(10, R * 0.068, imgMin * 0.014);   // nomes dos mares (em cima do disco)
+    const fsC = Math.min(R * 0.14, Math.max(11, R * 0.09, imgMin * 0.022));   // crateras (fora do disco, com tracinho)
+    const seen = (p) => {
+      if (!sol.vis) return null;
+      const VG = Math.round(Math.sqrt(sol.vis.length));
+      const i = Math.floor(((p.px - sol.cx) / sol.r + 1) / 2 * VG); const j = Math.floor(((p.py - sol.cy) / sol.r + 1) / 2 * VG);
+      if (i < 0 || j < 0 || i >= VG || j >= VG) return false;
+      // vizinhança: borda de região clara conta como visível
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) if (sol.vis[(Math.min(VG - 1, Math.max(0, j + dj))) * VG + Math.min(VG - 1, Math.max(0, i + di))] === '1') return true;
+      return false;
+    };
+    const litNear = (f, p) => {
+      const sv = p ? seen(p) : null; if (sv !== null) return sv;
+      const v = vec(f.lat, f.lon); return v[0] * sun[0] + v[1] * sun[1] + v[2] * sun[2] > -0.03;
+    };
     if (layers.mares) {
-      DARK.filter((m) => m.label && m.name).forEach((m) => {
+      DARK.filter((m) => m.label && m.name && MAIN_MARIA.has(m.name)).forEach((m) => {
         const p = toPixel(sol, geo, m.lat, m.lon);
-        if (p.z < 0.25) return;
-        parts.push(`<g class="mo-mare${lit(m.lat, m.lon) ? '' : ' mo-dim'}">${label(p, m.name, 'mo-mare__t', 0, 'middle')}</g>`);
+        if (p.z < 0.35 || !litNear(m, p)) return;
+        parts.push(`<text class="mo-mare__t" x="${p.px.toFixed(1)}" y="${(p.py + fsM * 0.35).toFixed(1)}" font-size="${fsM.toFixed(1)}" text-anchor="middle">${esc(m.name)}</text>`);
       });
     }
+    // crateras principais e pousos: rótulo na área preta ao lado do disco, ligado por um tracinho
     const F = window.Lunar.FEATURES;
-    if (layers.crateras) {
-      F.filter((f) => f.kind === 'c' || f.kind === 'o').forEach((f) => {
-        const p = toPixel(sol, geo, f.lat, f.lon);
-        if (p.z < 0.15) return;
-        const rr = Math.max(2.5 * u, (f.km / 2 / MOON_R_KM) * sol.r * 0.9);
-        const dim = lit(f.lat, f.lon) ? '' : ' mo-dim';
-        parts.push(`<g class="mo-crater${dim}">${f.kind === 'c' ? `<circle cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="${rr.toFixed(1)}"/>` : ''}${label(p, f.name, 'mo-crater__t', f.kind === 'c' ? rr + 3 * u : 0, f.kind === 'c' ? null : 'middle')}</g>`);
+    const items = [];
+    if (layers.crateras) F.filter((f) => (f.kind === 'c' || f.kind === 'o') && MAIN_FEATURES.has(f.name)).forEach((f) => {
+      const p = toPixel(sol, geo, f.lat, f.lon);
+      if (p.z < 0.2 || !litNear(f, p)) return;
+      items.push({ p, name: f.name, cls: 'mo-crater', ring: f.kind === 'c' ? Math.max(2.5 * u, (f.km / 2 / MOON_R_KM) * R * 0.9) : 0 });
+    });
+    if (layers.pousos) F.filter((f) => f.kind === 'p').forEach((f) => {
+      const p = toPixel(sol, geo, f.lat, f.lon);
+      if (p.z < 0.15 || !litNear(f, p)) return;
+      items.push({ p, name: f.name, cls: 'mo-land', ring: 0 });
+    });
+    if (items.length) {
+      const gap = fsC * 1.3; const W = sol.imgW; const Hh = sol.imgH;
+      const tw = (t) => t.length * fsC * 0.64;
+      const xR = sol.cx + R * 1.16; const xL = sol.cx - R * 1.16;
+      const fitsR = (it) => xR + tw(it.name) < W - 4; const fitsL = (it) => xL - tw(it.name) > 4;
+      items.forEach((it) => {
+        const right = it.p.px >= sol.cx;
+        it.right = right ? (fitsR(it) || !fitsL(it)) : !(fitsL(it) || !fitsR(it));
+        it.y = it.p.py;
       });
-    }
-    if (layers.pousos) {
-      F.filter((f) => f.kind === 'p').forEach((f) => {
-        const p = toPixel(sol, geo, f.lat, f.lon);
-        if (p.z < 0.1) return;
-        const s = 4 * u;
-        parts.push(`<g class="mo-land"><path d="M${p.px.toFixed(1)},${(p.py - s).toFixed(1)} l${s},${(1.7 * s).toFixed(1)} h${(-2 * s).toFixed(1)} z"/>${label(p, f.name, 'mo-land__t', s + 2 * u)}</g>`);
+      [true, false].forEach((side) => {
+        const col = items.filter((it) => it.right === side).sort((a, b) => a.y - b.y);
+        // espaça sem sobrepor: empurra pra baixo, depois puxa de volta pra cima se passou da borda
+        for (let i = 1; i < col.length; i++) if (col[i].y < col[i - 1].y + gap) col[i].y = col[i - 1].y + gap;
+        const maxY = Hh - fsC; if (col.length && col[col.length - 1].y > maxY) {
+          col[col.length - 1].y = maxY;
+          for (let i = col.length - 2; i >= 0; i--) if (col[i].y > col[i + 1].y - gap) col[i].y = col[i + 1].y - gap;
+        }
+        col.forEach((it) => { if (it.y < fsC) it.y = fsC; });
+      });
+      items.forEach((it) => {
+        const sgn = it.right ? 1 : -1; const x = it.right ? xR : xL;
+        const dy = it.y - sol.cy; const ring = R * 1.06;
+        const ex = sol.cx + sgn * Math.sqrt(Math.max(0, ring * ring - dy * dy));
+        const elbowX = it.right ? Math.max(ex, it.p.px + 6 * u) : Math.min(ex, it.p.px - 6 * u);
+        const tx = x + sgn * fsC * 0.25;
+        parts.push(`<g class="${it.cls}">` +
+          (it.ring ? `<circle cx="${it.p.px.toFixed(1)}" cy="${it.p.py.toFixed(1)}" r="${it.ring.toFixed(1)}"/>` : `<circle class="mo-dot" cx="${it.p.px.toFixed(1)}" cy="${it.p.py.toFixed(1)}" r="${(2.6 * u).toFixed(1)}"/>`) +
+          `<polyline class="mo-lead" points="${it.p.px.toFixed(1)},${it.p.py.toFixed(1)} ${elbowX.toFixed(1)},${it.y.toFixed(1)} ${x.toFixed(1)},${it.y.toFixed(1)}"/>` +
+          `<text class="${it.cls}__t" x="${tx.toFixed(1)}" y="${(it.y + fsC * 0.35).toFixed(1)}" font-size="${fsC.toFixed(1)}" text-anchor="${it.right ? 'start' : 'end'}">${esc(it.name)}</text></g>`);
       });
     }
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sol.imgW} ${sol.imgH}" preserveAspectRatio="xMidYMid meet">
@@ -443,11 +695,13 @@ window.MoonSolver = (function () {
         .mo-grid{fill:none;stroke:rgba(150,200,255,.35);stroke-width:${(0.8 * u).toFixed(2)}}
         .mo-grid--eq{stroke:rgba(150,200,255,.6)}
         .mo-term{fill:none;stroke:#e8935a;stroke-width:${(1.4 * u).toFixed(2)};stroke-dasharray:${(5 * u).toFixed(1)} ${(4 * u).toFixed(1)}}
-        .mo-mare__t{fill:#9fd0ff;font-family:Georgia,serif;font-style:italic;paint-order:stroke;stroke:rgba(0,0,0,.75);stroke-width:${(2.4 * u).toFixed(2)}}
-        .mo-crater circle{fill:none;stroke:rgba(255,226,170,.85);stroke-width:${(1 * u).toFixed(2)}}
-        .mo-crater__t{fill:#ffe2aa;font-family:system-ui,sans-serif;paint-order:stroke;stroke:rgba(0,0,0,.8);stroke-width:${(2.2 * u).toFixed(2)}}
-        .mo-land path{fill:#ff7a6b}
-        .mo-land__t{fill:#ffb3a8;font-family:system-ui,sans-serif;font-weight:600;paint-order:stroke;stroke:rgba(0,0,0,.8);stroke-width:${(2.2 * u).toFixed(2)}}
+        .mo-mare__t{fill:#b9ddff;font-family:Georgia,serif;font-style:italic;font-weight:600;paint-order:stroke;stroke:rgba(0,0,0,.8);stroke-width:${(R * 0.012).toFixed(2)}}
+        .mo-crater circle{fill:none;stroke:rgba(255,226,170,.95);stroke-width:${(R * 0.0045).toFixed(2)}}
+        .mo-lead{fill:none;stroke:rgba(255,255,255,.55);stroke-width:${(R * 0.003).toFixed(2)}}
+        .mo-land .mo-lead{stroke:rgba(255,140,125,.65)}
+        .mo-dot{fill:#ff7a6b;stroke:#000;stroke-width:${(R * 0.002).toFixed(2)}}
+        .mo-crater__t{fill:#ffe9c2;font-family:system-ui,sans-serif;font-weight:600}
+        .mo-land__t{fill:#ffa99c;font-family:system-ui,sans-serif;font-weight:700}
         .mo-dim{opacity:.45}
         .mo-comp{opacity:.28;stroke:none}
       </style>
@@ -457,15 +711,15 @@ window.MoonSolver = (function () {
 
   /** Formações visíveis na foto (pro álbum). */
   function visibleFeatures(sol, st) {
-    const geo = geometry(st);
+    const geo = sol.geo || geometry(st);
     return window.Lunar.FEATURES.filter((f) => toPixel(sol, geo, f.lat, f.lon).z > 0.15).map((f) => f.name);
   }
 
   /** Mares visíveis com composição (pro cartão da ficha). */
   function visibleMaria(sol, st) {
-    const geo = geometry(st);
+    const geo = sol.geo || geometry(st);
     return DARK.filter((m) => COMP[m.name] && toPixel(sol, geo, m.lat, m.lon).z > 0.1).map((m) => ({ name: m.name, cls: COMP[m.name][0], ti: COMP[m.name][1], age: COMP[m.name][2], samples: COMP[m.name][3], color: COMP_COLOR[COMP[m.name][0]] }));
   }
 
-  return { solve, buildSvg, visibleMaria, COMP_COLOR, LAYERS, getLayers, setLayer, visibleFeatures, toPixel, geometry };
+  return { skyAngles, solve, buildSvg, visibleMaria, COMP_COLOR, LAYERS, getLayers, setLayer, visibleFeatures, toPixel, geometry };
 })();

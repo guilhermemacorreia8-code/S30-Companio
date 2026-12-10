@@ -428,6 +428,33 @@ window.MoonView = (function () {
   // ---------- reconhecimento e camadas ----------
 
   const MIRROR_KEY = 's30-moon-mirror';
+  const CAL_KEY = 's30-moon-cal'; // giros aprendidos: theta − (q − P), por espelhamento
+  function calList() { try { return JSON.parse(localStorage.getItem(CAL_KEY) || '[]'); } catch (e) { return []; } }
+  function priorsFor(p, meta) {
+    const MS = window.MoonSolver; const pl = meta.place;
+    if (!meta.known || !pl || !MS.skyAngles) return [];
+    const sa = MS.skyAngles(new Date(p.captureDate), Number(pl.lat), Number(pl.lon));
+    if (!sa) return [];
+    const out = [{ theta: sa.base, mirror: false, w: 0.03 }]; // foto crua do S30: "cima" = zênite
+    const cal = calList();
+    [false, true].forEach((mirror) => {
+      const offs = cal.filter((c) => c.mirror === mirror).map((c) => c.off).sort((a, b) => a - b);
+      if (offs.length >= 2) {
+        const med = offs[Math.floor(offs.length / 2)];
+        out.push({ theta: ((mirror ? med - sa.base : med + sa.base) % 360 + 360) % 360, mirror, w: 0.03 });
+      }
+    });
+    return out;
+  }
+  function learnCal(p, meta, sol) {
+    const MS = window.MoonSolver; const pl = meta.place;
+    if (!meta.known || !pl || !sol.confident || !sol.dateOk || !MS.skyAngles) return;
+    const sa = MS.skyAngles(new Date(p.captureDate), Number(pl.lat), Number(pl.lon));
+    if (!sa) return;
+    const off = ((sol.mirror ? sol.theta + sa.base : sol.theta - sa.base) % 360 + 360) % 360;
+    const cal = calList().filter((c) => c.id !== p.id).concat([{ id: p.id, mirror: sol.mirror, off }]).slice(-12);
+    localStorage.setItem(CAL_KEY, JSON.stringify(cal));
+  }
   function mirrorPref() { const v = localStorage.getItem(MIRROR_KEY); return v == null ? null : v === 'true'; }
 
   function wireMoon(root, p, st, ecl, ctx, imgUrl, meta) {
@@ -435,9 +462,11 @@ window.MoonView = (function () {
     const panel = root.querySelector('#mn-sky');
     const ov = root.querySelector('#mn-ov');
     if (!MS || !panel) return;
-    let sol = p.moonSolve && p.moonSolve.version === 1 ? Object.assign({}, p.moonSolve) : null;
+    // versão 2: lê a fase na foto; refaz se a data da foto mudou desde o último reconhecimento
+    let sol = p.moonSolve && p.moonSolve.version === 2 && p.moonSolve.forDate === new Date(p.captureDate).toISOString() ? Object.assign({}, p.moonSolve) : null;
+    let forceShow = false;
 
-    const svgNow = () => (sol && !panel.dataset.hidden ? MS.buildSvg(sol, st, MS.getLayers()) : '');
+    const svgNow = () => (sol && !panel.dataset.hidden && (sol.confident || forceShow) ? MS.buildSvg(sol, st, MS.getLayers()) : '');
     const draw = () => { ov.innerHTML = svgNow(); fillComp(); };
     const fillComp = () => {
       const box = root.querySelector('#mn-comp');
@@ -467,14 +496,15 @@ window.MoonView = (function () {
       panel.innerHTML = '<div class="mn-sky__status" id="mn-st">Reconhecendo a Lua…</div>';
       const stEl = panel.querySelector('#mn-st');
       try {
-        const r = await MS.solve(p.blob, st, ecl, (m) => { stEl.textContent = m; }, { mirror: mirrorPref() });
+        const r = await MS.solve(p.blob, st, ecl, (m) => { stEl.textContent = m; }, { mirror: mirrorPref(), place: meta.place, dateKnown: meta.known, priors: priorsFor(p, meta) });
         if (!r.ok) {
           panel.innerHTML = '<p class="hint">Não achei o disco da Lua nesta foto (ela precisa estar inteira ou quase, sobre fundo escuro).</p><button class="btn-secondary" id="mn-retry">Tentar de novo</button>';
           panel.querySelector('#mn-retry').addEventListener('click', run);
           return;
         }
         sol = r.solution;
-        if (sol.confident && mirrorPref() == null) localStorage.setItem(MIRROR_KEY, String(sol.mirror));
+        if (sol.confident) localStorage.setItem(MIRROR_KEY, String(sol.mirror));
+        learnCal(p, meta, sol);
         save();
         render();
       } catch (e) {
@@ -487,7 +517,7 @@ window.MoonView = (function () {
       panel.innerHTML = `
         <div class="mn-sky__head">
           <div class="mn-sky__status ${sol.confident ? 'mn-sky__status--ok' : 'mn-sky__status--warn'}">
-            ${sol.confident ? '✓ Lua reconhecida: nomes desenhados na foto' : '⚠ Confira o encaixe: se os nomes não baterem com as manchas, gire ou espelhe abaixo'}
+            ${sol.confident ? '✓ Lua reconhecida automaticamente pelos mares e pela fase' : '⚠ Não tive certeza do encaixe nesta foto: escondi os nomes pra não te passar informação errada'}
           </div>
           <div class="mn-sky__btns">
             <button class="btn-secondary" id="mn-hide">${panel.dataset.hidden ? '👁 Mostrar' : '🙈 Esconder'}</button>
@@ -495,19 +525,15 @@ window.MoonView = (function () {
           </div>
         </div>
         <div class="mn-layers">${MS.LAYERS.map(([id, label]) => `<button class="mn-layer ${L[id] ? 'mn-layer--on' : ''}" data-layer="${id}">${label}</button>`).join('')}</div>
-        <details class="mn-adjust" ${sol.confident ? '' : 'open'}>
-          <summary>Ajustar encaixe</summary>
-          <div class="mn-adjust__row">
-            <label for="mn-rot">Girar</label>
-            <input type="range" id="mn-rot" min="0" max="359.5" step="0.5" value="${sol.theta}">
-            <span id="mn-rot-v">${Math.round(sol.theta)}°</span>
-          </div>
-          <div class="mn-adjust__row">
-            <button class="btn-secondary" id="mn-mirror">↔ ${sol.mirror ? 'Desespelhar' : 'Espelhar'}</button>
-            <button class="btn-secondary" id="mn-redo">↻ Reconhecer de novo</button>
-          </div>
-          <p class="hint">Muitos telescópios (inclusive o Seestar) entregam a imagem da Lua espelhada. O app lembra a sua escolha pras próximas fotos.</p>
-        </details>`;
+        ${!sol.dateOk && sol.estDate ? `
+          <div class="mn-datefix">
+            <div><strong>A data da foto não bate com a Lua da foto.</strong> Em ${esc(new Date(p.captureDate).toLocaleDateString('pt-BR'))} a Lua estava na fase ${esc(st.phaseName.toLowerCase())} (${nf(st.illum)}% iluminada), e a da foto é outra. Pela fase e pelo "balanço" da Lua (libração), ela parece de <strong>${esc(new Date(sol.estDate).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }))}</strong>. A mesma fase se repete todo mês, então confira. Os nomes já usam essa data.</div>
+            <div class="mn-datefix__btns"><button class="btn-primary" id="mn-usedate">Usar essa data na foto</button><button class="btn-secondary" id="mn-editdate">Informar a data certa</button></div>
+          </div>` : ''}
+        <div class="mn-adjust__row">
+          ${!sol.confident ? `<button class="btn-secondary" id="mn-force">${forceShow ? 'Esconder os nomes' : 'Mostrar os nomes mesmo assim'}</button>` : ''}
+          <button class="btn-secondary" id="mn-redo">↻ Reconhecer de novo</button>
+        </div>`;
       draw();
       panel.querySelectorAll('.mn-layer').forEach((b) => b.addEventListener('click', () => {
         MS.setLayer(b.dataset.layer, !MS.getLayers()[b.dataset.layer]);
@@ -517,19 +543,17 @@ window.MoonView = (function () {
         if (panel.dataset.hidden) delete panel.dataset.hidden; else panel.dataset.hidden = '1';
         render();
       });
-      const rot = panel.querySelector('#mn-rot');
-      rot.addEventListener('input', () => { sol.theta = Number(rot.value); panel.querySelector('#mn-rot-v').textContent = `${Math.round(sol.theta)}°`; draw(); });
-      rot.addEventListener('change', () => { sol.auto = false; sol.confident = true; save(); });
-      panel.querySelector('#mn-mirror').addEventListener('click', () => {
-        sol.mirror = !sol.mirror; sol.auto = false; sol.confident = true;
-        localStorage.setItem(MIRROR_KEY, String(sol.mirror));
-        save(); render();
-      });
+      const fb = panel.querySelector('#mn-force');
+      if (fb) fb.addEventListener('click', () => { forceShow = !forceShow; render(); });
+      const ud = panel.querySelector('#mn-usedate');
+      if (ud) ud.addEventListener('click', () => ctx.onUpdate({ captureDate: sol.estDate, timeSet: false }));
+      const ed = panel.querySelector('#mn-editdate');
+      if (ed) ed.addEventListener('click', ctx.onEdit);
       panel.querySelector('#mn-redo').addEventListener('click', () => { sol = null; run(); });
       panel.querySelector('#mn-dl').addEventListener('click', async () => {
         const btn = panel.querySelector('#mn-dl'); btn.disabled = true; btn.textContent = 'Gerando…';
         try {
-          const cv = await window.MoonMineral.composite(baseNow(), MS.buildSvg(sol, st, MS.getLayers()), sol.imgW, sol.imgH, 4096);
+          const cv = await window.MoonMineral.composite(baseNow(), svgNow(), sol.imgW, sol.imgH, 4096);
           const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
           const a = document.createElement('a');
           a.href = URL.createObjectURL(blob);

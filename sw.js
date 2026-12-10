@@ -9,7 +9,7 @@
 //
 // Mude CACHE_NAME só se mudar esta lista/estratégia.
 
-const CACHE_NAME = 's30-companion-v27';
+const CACHE_NAME = 's30-companion-v28';
 
 const APP_SHELL = [
   './',
@@ -39,6 +39,7 @@ const APP_SHELL = [
   './js/target-sheet.js',
   './js/original-file.js',
   './js/lunar.js',
+  './js/moon-albedo.js',
   './js/moon-solver.js',
   './js/moon-mineral.js',
   './js/moon-view.js',
