@@ -122,7 +122,7 @@ window.InstaView = (function () {
   }
 
   function curiosity(f, obj) {
-    const wiki = obj && obj.wikiExtract ? String(obj.wikiExtract).replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim() : '';
+    const wiki = obj && obj.wikiExtract && (!window.Wiki || window.Wiki.isAstro(obj.wikiExtract)) ? String(obj.wikiExtract).replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim() : '';
     if (f.kind === 'lua') return `A Lua estava ${f.moon.illumination}% iluminada (${f.moon.phaseName.toLowerCase()}). ${f.moon.illumination < 95 ? 'Perto da linha entre o dia e a noite lunar, as sombras deixam as crateras em relevo.' : 'Na Lua cheia a luz bate de frente: aparecem os mares escuros e os raios claros das crateras jovens.'}`;
     if (f.kind === 'sol') return `O Sol em luz branca, fotografado com filtro solar.${f.regions && f.regions.length ? ` As manchas escuras são as regiões ${f.regions.join(', ')}, numeradas pela NOAA.` : ''} As manchas são áreas mais frias da superfície, presas por campos magnéticos — e mesmo as pequenas costumam ser maiores que a Terra.`;
     if (wiki) {
@@ -331,8 +331,24 @@ window.InstaView = (function () {
 
   const seg = (name, opts, cur) => `<div class="ig-seg">${Object.entries(opts).map(([k, v]) => `<button class="chip ${String(k) === String(cur) ? 'is-active' : ''}" data-ig-${name}="${k}">${esc(typeof v === 'string' ? v : v.label)}</button>`).join('')}</div>`;
 
+  /** Busca (ou corrige) o resumo da Wikipédia do objeto e guarda nele; depois refaz a legenda. */
+  const wikiTried = new Set();
+  function ensureWiki(obj, done) {
+    if (!obj || !window.Wiki || wikiTried.has(obj.id)) return;
+    if (obj.wikiExtract && window.Wiki.isAstro(obj.wikiExtract)) return;
+    const kind = kindOf(obj); if (kind === 'lua' || kind === 'sol') return;
+    wikiTried.add(obj.id);
+    const names = [obj.catalog, obj.commonName].filter((s) => s && s !== '—');
+    window.Wiki.fetchBestSummary(names).then((r) => {
+      obj.wikiExtract = r ? r.extract : null; obj.wikiUrl = r ? r.pageUrl : null;
+      if (window.DB) window.DB.upsertObject(Object.assign({}, obj), { touch: false }).catch(() => {});
+      if (r) done();
+    }).catch(() => {});
+  }
+
   function renderEditor(root, ctx, p, obj) {
     const f = facts(p, obj);
+    ensureWiki(obj, () => { if (!captionEdited && location.hash === '#/insta/' + p.id && st.tone === 'curiosa') renderEditor(root, ctx, p, obj); });
     if (srcId !== p.id) { view = { zoom: 1, fx: 0.5, fy: 0.5 }; captionEdited = false; }
     if (!captionEdited) caption = buildCaption(p, obj);
     const fmt = FORMATS[st.format];

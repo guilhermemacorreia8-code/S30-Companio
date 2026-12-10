@@ -721,7 +721,7 @@ window.UI = (function () {
         <details class="panel ts-about">
           <summary class="panel__title">Sobre ${escapeHtml(obj.commonName)}</summary>
           <div id="wiki-content">
-            ${obj.wikiExtract
+            ${obj.wikiExtract && window.Wiki && window.Wiki.isAstro(obj.wikiExtract)
               ? `<p class="wiki-text">${escapeHtml(obj.wikiExtract)}</p>${obj.wikiUrl ? `<a href="${obj.wikiUrl}" target="_blank" rel="noopener" class="wiki-link">Ler mais na Wikipédia →</a>` : ''}`
               : '<p class="hint">Buscando informações na Wikipédia...</p>'}
           </div>

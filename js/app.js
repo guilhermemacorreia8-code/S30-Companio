@@ -813,7 +813,7 @@ python3 -m http.server 8000</pre>
   }
 
   async function maybeFetchWiki(obj) {
-    if (obj.wikiExtract) return; // já em cache no objeto
+    if (obj.wikiExtract && window.Wiki.isAstro(obj.wikiExtract)) return; // já em cache no objeto (e é do assunto certo)
     const candidates = [obj.catalog, obj.commonName].filter((s) => s && s !== '—');
     if (!candidates.length) return;
 
