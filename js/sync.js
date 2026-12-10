@@ -408,12 +408,14 @@ window.Sync = (function () {
     const remotePhotos = {};
     const remoteImages = {};
     let remoteLocations = null;
+    let remotePhot = null;
     files.forEach((f) => {
       const p = f.appProperties || {};
       if (p.s30kind === 'object') remoteObjects[p.s30key] = f;
       else if (p.s30kind === 'photo') remotePhotos[p.s30key] = f;
       else if (p.s30kind === 'image') remoteImages[p.s30key] = f;
       else if (p.s30kind === 'locations') remoteLocations = f;
+      else if (p.s30kind === 'photometry') remotePhot = f;
     });
 
     let pulledChanges = 0; // qualquer coisa que veio da nuvem (pra tela saber se redesenha)
@@ -539,6 +541,29 @@ window.Sync = (function () {
         const props = { s30kind: 'locations', s30key: 'locations', s30updatedAt: localUpdated };
         if (remoteLocations) await updateFile(remoteLocations.id, { appProperties: props }, json, 'application/json');
         else await createFile({ name: 'locations.json', parents: [folder], appProperties: props }, json, 'application/json');
+      }
+    }
+
+    // --- fotometria (une as medidas dos aparelhos; apagadas ficam marcadas) ---
+    if (window.Photometry) {
+      const PH_MARK = 's30-photometry-synced';
+      const mark = localStorage.getItem(PH_MARK) || '';
+      const remoteUpdated = remotePhot ? ((remotePhot.appProperties || {}).s30updatedAt || '') : '';
+      if (remotePhot && remoteUpdated && remoteUpdated !== mark) {
+        say('Baixando fotometria...');
+        const r = window.Photometry.merge(await downloadJson(remotePhot.id));
+        if (r.changed) pulledChanges++;
+        localStorage.setItem(PH_MARK, remoteUpdated);
+        if (r.needsPush) window.Photometry.touch(); // updatedAt novo: sobe a versão unida
+      }
+      const localUpdated = window.Photometry.getUpdatedAt();
+      if (localUpdated && localUpdated > (localStorage.getItem(PH_MARK) || '')) {
+        say('Enviando fotometria...');
+        const json = new Blob([JSON.stringify(window.Photometry.getData())], { type: 'application/json' });
+        const props = { s30kind: 'photometry', s30key: 'photometry', s30updatedAt: localUpdated };
+        if (remotePhot) await updateFile(remotePhot.id, { appProperties: props }, json, 'application/json');
+        else await createFile({ name: 'photometry.json', parents: [folder], appProperties: props }, json, 'application/json');
+        localStorage.setItem(PH_MARK, localUpdated);
       }
     }
 
