@@ -25,7 +25,7 @@ window.FlyEngine = (function () {
     '16:9': { w: 1920, h: 1080, label: 'Paisagem 16:9' },
   };
 
-  const DEFAULTS = { starCount: 3000, starBoost: 50, depth: 0.45, duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
+  const DEFAULTS = { starCount: 3000, starBoost: 50, starPop: 0.6, depth: 0.45, duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
 
   const PRESETS = {
     suave: { label: 'Deriva suave', depth: 0.3, duration: 12, speed: 0.25, rotation: 5, zoom: 1.15, near: 0.35, trail: 0.1 },
@@ -174,7 +174,10 @@ window.FlyEngine = (function () {
     g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R, 0, 6.2832); g.fill();
   }
 
-  function analyzeStars(starsCanvas, maxStars) {
+  const SS = 2; // estrelas guardadas em 2× a resolução: continuam nítidas quando passam perto e crescem
+
+  function analyzeStars(starsCanvas, maxStars, pop) {
+    pop = pop == null ? 0.6 : pop;
     const w = starsCanvas.width; const h = starsCanvas.height;
     const g = starsCanvas.getContext('2d', { willReadFrequently: true });
     const px = g.getImageData(0, 0, w, h).data;
@@ -234,38 +237,68 @@ window.FlyEngine = (function () {
           if ((xx - x) * (xx - x) + (yy - y) * (yy - y) <= claimR * claimR) claimed[yy * w + xx] = 1;
         }
       }
-      const star = { x, y, r, R, flux: (peak - med) * r * r };
+      // recorte do sprite: com nitidez o halo encolhe, então a margem pode ser menor (atlas menor = mais rápido)
+      const Rs = pop > 0.3 ? clamp(Math.ceil(r * 2.3 + 2 + (peak > 245 ? r : 0)), 3, 56) : R;
+      const star = { x, y, r, R, Rs, flux: (peak - med) * r * r };
       if (stars.length < limit) stars.push(star); else extra.push(star);
     }
 
     // atlas de sprites (prateleiras)
+    // resolução do atlas: até 2× (nítidas quando crescem), mas cabendo em ~2048×2048 —
+    // atlas grande demais sai da placa de vídeo e cada quadro fica 4× mais lento
+    let area = 0; stars.forEach((s) => { area += (2 * s.Rs + 1) * (2 * s.Rs + 1); });
+    const ss = clamp(Math.sqrt(2.3e6 / Math.max(1, area)), 1, SS);
     const AW = 2048; let cx = 0; let cy = 0; let rowH = 0;
     stars.forEach((s) => {
-      const size = 2 * s.R + 1;
-      if (cx + size > AW) { cx = 0; cy += rowH + 1; rowH = 0; }
-      s.ax = cx; s.ay = cy; s.size = size; cx += size + 1; rowH = Math.max(rowH, size);
+      const size = 2 * s.Rs + 1; const asz = Math.round(size * ss);
+      if (cx + asz > AW) { cx = 0; cy += rowH + 1; rowH = 0; }
+      s.ax = cx; s.ay = cy; s.size = size; s.asz = asz; cx += asz + 1; rowH = Math.max(rowH, asz);
     });
     const atlas = document.createElement('canvas'); atlas.width = AW; atlas.height = Math.max(1, cy + rowH + 1);
-    const ag = atlas.getContext('2d');
-    const tmp = document.createElement('canvas'); const tg = tmp.getContext('2d');
+    const ag = atlas.getContext('2d', { willReadFrequently: true });
     const residual = document.createElement('canvas'); residual.width = w; residual.height = h;
     const rg = residual.getContext('2d'); rg.drawImage(starsCanvas, 0, 0);
     rg.globalCompositeOperation = 'destination-out';
+    // 1) copia os recortes ampliados (2×) pro atlas de uma vez
+    ag.imageSmoothingQuality = 'high';
     stars.forEach((s) => {
-      const size = s.size; tmp.width = size; tmp.height = size;
-      tg.globalCompositeOperation = 'source-over';
-      tg.drawImage(starsCanvas, s.x - s.R, s.y - s.R, size, size, 0, 0, size, size);
-      tg.globalCompositeOperation = 'destination-in';
-      radialMask(tg, size / 2, size / 2, s.R);
-      ag.drawImage(tmp, s.ax, s.ay);
+      ag.drawImage(starsCanvas, s.x - s.Rs, s.y - s.Rs, s.size, s.size, s.ax, s.ay, s.asz, s.asz);
       radialMask(rg, s.x, s.y, s.R);
     });
+    // 2) UMA leitura do atlas: nitidez (o halo cai mais rápido, potência relativa ao pico),
+    //    núcleo mais brilhante/opaco, e o recorte redondo com borda suave
+    const gExp = 1 + 1.6 * pop; const gain = 1 + 2.6 * pop;
+    const id = ag.getImageData(0, 0, atlas.width, atlas.height); const d = id.data; const AWd = atlas.width;
+    stars.forEach((s) => {
+      const asz = s.asz; const c0 = asz / 2; const Rm = asz / 2;
+      let pk = 1;
+      for (let yy = 0; yy < asz; yy++) for (let xx = 0; xx < asz; xx++) { const j = ((s.ay + yy) * AWd + s.ax + xx) * 4; pk = Math.max(pk, d[j], d[j + 1], d[j + 2]); }
+      const pkNew = Math.min(255, pk * gain + 70 * pop);
+      for (let yy = 0; yy < asz; yy++) {
+        for (let xx = 0; xx < asz; xx++) {
+          const j = ((s.ay + yy) * AWd + s.ax + xx) * 4;
+          const rr = Math.hypot(xx + 0.5 - c0, yy + 0.5 - c0) / Rm;
+          const mask = rr <= 0.55 ? 1 : rr >= 1 ? 0 : (1 - rr) / 0.45;
+          if (mask <= 0) { d[j + 3] = 0; continue; }
+          if (pop > 0.01) {
+            const m = Math.max(d[j], d[j + 1], d[j + 2]);
+            if (m) { const k = pkNew * Math.pow(m / pk, gExp) / m; d[j] = Math.min(255, d[j] * k); d[j + 1] = Math.min(255, d[j + 1] * k); d[j + 2] = Math.min(255, d[j + 2] * k); }
+          }
+          d[j + 3] = Math.round(255 * mask);
+        }
+      }
+    });
+    ag.putImageData(id, 0, 0);
+    // o atlas lido pixel a pixel fica na memória da CPU; uma cópia "normal" fica na placa de vídeo
+    // (sem isso cada quadro reenviava o atlas inteiro: ~200 ms/quadro em vez de ~10)
+    const atlasGpu = document.createElement('canvas'); atlasGpu.width = atlas.width; atlasGpu.height = atlas.height;
+    atlasGpu.getContext('2d').drawImage(atlas, 0, 0);
     extra.forEach((s) => radialMask(rg, s.x, s.y, s.R));
 
     // profundidade: ordem de brilho + um pouco de acaso
     const byFlux = stars.slice().sort((a, b) => b.flux - a.flux);
-    byFlux.forEach((s, k) => { s.b = stars.length > 1 ? 1 - k / (stars.length - 1) : 1; s.j = rnd(); });
-    return { stars, atlas, residual, threshold: thr, found: stars.length + extra.length };
+    byFlux.forEach((s, k) => { s.b = stars.length > 1 ? 1 - k / (stars.length - 1) : 1; s.j = rnd(); s.j2 = rnd(); });
+    return { stars, atlas: atlasGpu, residual, threshold: thr, found: stars.length + extra.length };
   }
 
   // ---------- profundidade da nebulosa (2.5D) ----------
@@ -389,12 +422,12 @@ window.FlyEngine = (function () {
   }
 
   /** Monta a cena a partir das duas imagens (bitmaps ou canvases). */
-  function buildScene(nebSrc, starsSrc, maxStars) {
+  function buildScene(nebSrc, starsSrc, maxStars, pop) {
     const neb = toCanvas(nebSrc);
     const sw = starsSrc.naturalWidth || starsSrc.width; const sh = starsSrc.naturalHeight || starsSrc.height;
     const aspectDiff = Math.abs(sw / sh - neb.width / neb.height) / (neb.width / neb.height);
     const starsC = toCanvas(starsSrc, neb.width, neb.height);
-    const a = analyzeStars(starsC, maxStars || (isSmallDevice() ? 1500 : 3000));
+    const a = analyzeStars(starsC, maxStars || (isSmallDevice() ? 1500 : 3000), pop);
     const depth = computeDepth(neb);
     let warp = null;
     try { warp = createWarp(neb, depth); } catch (e) { console.warn('[Estúdio] paralaxe indisponível:', e); }
@@ -418,8 +451,14 @@ window.FlyEngine = (function () {
   }
 
   function starDepth(s, near) {
-    const u = clamp((1 - s.b) * 0.7 + s.j * 0.3, 0, 1);
-    return 0.6 + (Z_RANGE - 0.6) * Math.pow(u, 0.5 + near * 2.5);
+    // as mais brilhantes tendem a estar mais perto, mas com bastante acaso (senão todas andam iguais)
+    const u = clamp(s.j * 0.65 + (1 - s.b) * 0.35, 0, 1);
+    const fNear = 0.04 + 0.22 * near;   // passam rente à câmera
+    const fMid = 0.18 + 0.2 * near;
+    const v = s.j2 == null ? 0.5 : s.j2;
+    if (u < fNear) return 0.8 + 1.7 * v;                          // 0,8–2,5: atravessam
+    if (u < fNear + fMid) return 2.5 * Math.pow(2.2, v);          // 2,5–5,5: andam bem
+    return 5.5 * Math.pow(Z_RANGE * 1.3 / 5.5, v);                // 5,5–13: deriva lenta ao fundo
   }
 
   // onde a estrela está (em pixels da imagem) e quão grande/visível, para um avanço D da câmera
@@ -463,12 +502,13 @@ window.FlyEngine = (function () {
     const DPrev = ease(tPrev, p.smooth) * p.speed * 6;
     const reach = G.reach;
     const atlas = scene.atlas;
+    ctx.imageSmoothingQuality = 'low'; // estrelas: filtro bilinear simples (o 'high' custa caro ao reduzir o atlas 2×)
     for (let i = 0; i < scene.stars.length; i++) {
       const s = scene.stars[i];
       const z0 = starDepth(s, p.near);
       const st = starState(s, z0, D, V);
       if (st.alpha <= 0.01) continue;
-      const size = s.size * Math.pow(st.k, 0.8);
+      const size = s.size * Math.pow(st.k, 0.75);
       if (Math.hypot(st.x - G.C[0], st.y - G.C[1]) > reach + size) continue;
       const half = size / 2;
       let drawn = false;
@@ -480,14 +520,18 @@ window.FlyEngine = (function () {
           for (let j = 0; j <= n; j++) {
             const f = j / n;
             ctx.globalAlpha = st.alpha * (j === n ? 1 : Math.pow(f, 1.6) * 0.55);
-            ctx.drawImage(atlas, s.ax, s.ay, s.size, s.size, pr.x + dx * f - half, pr.y + dy * f - half, size, size);
+            ctx.drawImage(atlas, s.ax, s.ay, s.asz, s.asz, pr.x + dx * f - half, pr.y + dy * f - half, size, size);
           }
           drawn = true;
         }
       }
       if (!drawn) {
         ctx.globalAlpha = st.alpha;
-        ctx.drawImage(atlas, s.ax, s.ay, s.size, s.size, st.x - half, st.y - half, size, size);
+        ctx.drawImage(atlas, s.ax, s.ay, s.asz, s.asz, st.x - half, st.y - half, size, size);
+        if (st.k > 1.6 && st.alpha > 0.2) { // chegando perto: um segundo passe (soma) deixa mais viva
+          ctx.globalAlpha = st.alpha * clamp((st.k - 1.6) / 2.5, 0, 0.8);
+          ctx.drawImage(atlas, s.ax, s.ay, s.asz, s.asz, st.x - half, st.y - half, size, size);
+        }
       }
     }
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -657,7 +701,7 @@ window.FlyStudio = (function () {
     { k: 'rotation', label: 'Rotação', min: -30, max: 30, step: 1, fmt: (v) => `${v > 0 ? '+' : ''}${v}°`, to: (v) => v, from: (v) => v },
     { k: 'depth', label: 'Profundidade da nebulosa (paralaxe)', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round((v || 0) * 100) },
     { k: 'zoom', label: 'Aproximação da nebulosa', min: 100, max: 160, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
-    { k: 'near', label: 'Estrelas perto da câmera', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
+    { k: 'near', label: 'Estrelas que passam rente à câmera', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
     { k: 'trail', label: 'Rastro de movimento', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
   ];
 
@@ -707,6 +751,10 @@ window.FlyStudio = (function () {
               <label class="fs-slider">
                 <span class="fs-slider__head"><span>Quantidade de estrelas</span><output id="fs-out-starCount">${params.starCount.toLocaleString('pt-BR')}</output></span>
                 <input type="range" min="100" max="8000" step="100" value="${params.starCount}" id="fs-starCount" />
+              </label>
+              <label class="fs-slider">
+                <span class="fs-slider__head"><span>Nitidez e brilho das estrelas</span><output id="fs-out-starPop">${Math.round(params.starPop * 100)}%</output></span>
+                <input type="range" min="0" max="100" step="1" value="${Math.round(params.starPop * 100)}" id="fs-starPop" />
               </label>
               <label class="fs-slider" id="fs-boost-row" hidden>
                 <span class="fs-slider__head"><span>Realce das estrelas fracas</span><output id="fs-out-starBoost">${params.starBoost}%</output></span>
@@ -819,7 +867,7 @@ window.FlyStudio = (function () {
         const prep = E.prepareLayers(layers.neb, layers.stars, layers.stretch, params.starBoost);
         $('#fs-stretch-row').hidden = !prep.fits; $('#fs-stretch').checked = !!prep.stretched;
         $('#fs-boost-row').hidden = !prep.starsLinear;
-        scene = E.buildScene(prep.neb, prep.stars, params.starCount);
+        scene = E.buildScene(prep.neb, prep.stars, params.starCount, params.starPop);
         $('#fs-stars-hint').textContent = scene.found > scene.stars.length
           ? `Usando as ${scene.stars.length.toLocaleString('pt-BR')} mais brilhantes de ${scene.found.toLocaleString('pt-BR')} encontradas.`
           : `Todas as ${scene.found.toLocaleString('pt-BR')} estrelas encontradas estão no vídeo${prep.starsLinear ? ' — suba o realce pra revelar mais' : ''}.`;
@@ -848,10 +896,10 @@ window.FlyStudio = (function () {
 
     $('#fs-stretch').addEventListener('change', (e) => { layers.stretch = e.target.checked; rebuild(); });
     $('#fs-showDepth').addEventListener('change', (e) => { params.showDepth = e.target.checked; }); // só visualização, não salva
-    [['starCount', (v) => v.toLocaleString('pt-BR')], ['starBoost', (v) => v + '%']].forEach(([k, fmt]) => {
+    [['starCount', (v) => v.toLocaleString('pt-BR'), (v) => v], ['starBoost', (v) => v + '%', (v) => v], ['starPop', (v) => v + '%', (v) => v / 100]].forEach(([k, fmt, to]) => {
       const inp = $('#fs-' + k);
       inp.addEventListener('input', () => { $('#fs-out-' + k).textContent = fmt(Number(inp.value)); });
-      inp.addEventListener('change', () => { params[k] = Number(inp.value); save(); rebuild(); }); // refaz ao soltar
+      inp.addEventListener('change', () => { params[k] = to(Number(inp.value)); save(); rebuild(); }); // refaz ao soltar
     });
 
     $('#fs-demo').addEventListener('click', async () => {
