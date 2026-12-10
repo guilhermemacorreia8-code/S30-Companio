@@ -2039,3 +2039,13 @@ label.fs-slider[hidden] { display: none; }
 .iss-card__actions a { text-decoration: none; display: inline-flex; align-items: center; }
 .iss-warn { font-size: 12px; color: #f0b88a; margin: 4px 0; }
 .iss-map { height: 320px; border-radius: 10px; margin: 8px 0; overflow: hidden; }
+.sn-ov-wrap { position: relative; }
+.sn-ar { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; font-family: var(--font-display, sans-serif); }
+#sn-sdo-ar { position: absolute; inset: 0; pointer-events: none; }
+.sn-ar-row { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 13px; margin-top: 8px; }
+.pv-hour__q { display: flex; gap: 3px; justify-content: center; margin: 2px 0; }
+.pv-hour__q i, .pv-q-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #3a4154; }
+.pv-q-dot { width: 9px; height: 9px; margin-right: 6px; vertical-align: middle; }
+.q5 { background: #4ade80 !important; } .q4 { background: #a3e635 !important; } .q3 { background: #facc15 !important; } .q2 { background: #fb923c !important; } .q1 { background: #ef4444 !important; }
+.pv-sky-q { margin-top: 8px; font-size: 13px; line-height: 1.6; display: grid; gap: 2px; }
+.pv-sky-q b { font-weight: 600; }

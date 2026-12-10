@@ -250,14 +250,32 @@ window.PlannerView = (function () {
     return m.waxing ? '🌔' : '🌖';
   }
 
+  const QLABEL = { 1: 'péssimo', 2: 'ruim', 3: 'médio', 4: 'bom', 5: 'excelente' };
+  function skyQualityHtml(fc) {
+    if (fc.seeing == null && fc.transp == null) return '';
+    const parts = [];
+    if (fc.seeing != null) {
+      const why = fc.jet != null ? (fc.jet > 120 ? `corrente de jato forte (${Math.round(fc.jet)} km/h lá em cima)` : fc.jet > 70 ? `vento moderado em altitude (${Math.round(fc.jet)} km/h)` : 'ar calmo em altitude') : '';
+      const use = fc.seeing >= 4 ? 'ótimo pra detalhes na Lua, no Sol e nos planetas' : fc.seeing === 3 ? 'detalhes finos da Lua e dos planetas ficam um pouco tremidos' : 'Lua, Sol e planetas vão tremer: noite melhor pra céu profundo';
+      parts.push(`<div><span class="pv-q-dot q${fc.seeing}"></span><b>Seeing ${QLABEL[fc.seeing]}</b> <span class="pv-muted">· ${why} · ${use}</span></div>`);
+    }
+    if (fc.transp != null) {
+      const why = fc.aod != null && fc.aod >= 0.3 ? `fumaça/poeira no ar (AOD ${fc.aod.toFixed(2).replace('.', ',')})` : fc.high > 20 ? 'nuvens altas finas (cirros)' : fc.aod != null ? `ar limpo (AOD ${fc.aod.toFixed(2).replace('.', ',')})` : '';
+      const use = fc.transp >= 4 ? 'céu profundo rende: nebulosas e galáxias com bom contraste' : fc.transp === 3 ? 'céu profundo ok, mas objetos fracos perdem contraste' : 'céu leitoso: prefira Lua, planetas e aglomerados brilhantes';
+      parts.push(`<div><span class="pv-q-dot q${fc.transp}"></span><b>Transparência ${QLABEL[fc.transp]}</b> <span class="pv-muted">· ${why} · ${use}</span></div>`);
+    } else parts.push('<div class="pv-muted">Transparência: a previsão de fumaça/poeira só alcança ~5 dias.</div>');
+    return `<div class="pv-sky-q">${parts.join('')}<div class="pv-credit">Nas barrinhas: 1º ponto = seeing, 2º = transparência (verde bom → vermelho ruim). Estimativa a partir do vento em altitude e dos aerossóis do Open-Meteo. No S30 (≈4″ por pixel) o seeing quase não muda o céu profundo.</div></div>`;
+  }
+
   function weatherHtml(fc) {
     if (!fc) return '<span class="pv-muted">Previsão de nuvens só vai até ~16 dias à frente.</span>';
     const w = WEATHER[fc.verdict];
     const cells = fc.hours.map((h) => {
       const c = h.cloud == null ? 0 : h.cloud;
       const tone = c < 20 ? 'clear' : c < 50 ? 'part' : 'cloud';
-      return `<div class="pv-hour pv-hour--${tone}" title="${hhmm(h.date)} · nuvens ${c}% (baixas ${h.low}%, médias ${h.mid}%, altas ${h.high}%) · chuva ${h.rain}% · umidade ${h.humidity}%">
-        <span class="pv-hour__pct">${c}%</span><span class="pv-hour__time">${h.date.getHours()}h</span></div>`;
+      const q = (v, what) => (v == null ? '<i class="q0"></i>' : `<i class="q${v}" title="${what}: ${QLABEL[v]}"></i>`);
+      return `<div class="pv-hour pv-hour--${tone}" title="${hhmm(h.date)} · nuvens ${c}% (baixas ${h.low}%, médias ${h.mid}%, altas ${h.high}%) · chuva ${h.rain}% · umidade ${h.humidity}%${h.jet != null ? ' · jato ' + Math.round(h.jet) + ' km/h' : ''}${h.aod != null ? ' · AOD ' + h.aod.toFixed(2) : ''}">
+        <span class="pv-hour__pct">${c}%</span><span class="pv-hour__q">${q(h.seeing, 'seeing')}${q(h.transp, 'transparência')}</span><span class="pv-hour__time">${h.date.getHours()}h</span></div>`;
     }).join('');
     const notes = [];
     if (fc.rainMax >= 40) notes.push(`🌧 chance de chuva até ${fc.rainMax}%`);
@@ -267,6 +285,7 @@ window.PlannerView = (function () {
     return `
       <div class="pv-weather__head"><strong>${w.icon} ${w.label}</strong> <span class="pv-muted">· ${fc.cloud}% de nuvens em média no escuro · ${fc.clearHours}h com céu aberto</span></div>
       <div class="pv-hours">${cells}</div>
+      ${skyQualityHtml(fc)}
       ${notes.length ? `<div class="pv-weather__notes">${notes.join(' · ')}</div>` : ''}
       <div class="pv-credit">Previsão: Open-Meteo</div>`;
   }
@@ -274,7 +293,7 @@ window.PlannerView = (function () {
   async function loadForecast(root, place, night) {
     const token = ++forecastToken;
     const el = () => root.querySelector('#pv-weather');
-    if (navigator.onLine === false && !localStorage.getItem('s30-forecast-cache')) {
+    if (navigator.onLine === false && !localStorage.getItem('s30-forecast-cache2')) {
       if (el()) el().innerHTML = '<span class="pv-muted">Sem internet — previsão de nuvens indisponível.</span>';
       return;
     }

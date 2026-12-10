@@ -10,7 +10,7 @@
 window.Planner = (function () {
   const STEP_MIN = 10;
   const PLAN_KEY_PREFIX = 's30-plan-';
-  const FORECAST_CACHE_KEY = 's30-forecast-cache';
+  const FORECAST_CACHE_KEY = 's30-forecast-cache2';
   const FORECAST_TTL_MS = 60 * 60 * 1000;
 
   // Planetas que o S30 fotografa bem. id do catálogo → corpo do astronomy-engine.
@@ -331,12 +331,18 @@ window.Planner = (function () {
     const hit = cache[key];
     if (hit && Date.now() - hit.at < FORECAST_TTL_MS) return hit.data;
     const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(3) + '&longitude=' + lon.toFixed(3) +
-      '&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability,relative_humidity_2m,temperature_2m,dew_point_2m,wind_speed_10m' +
+      '&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability,relative_humidity_2m,temperature_2m,dew_point_2m,wind_speed_10m,wind_speed_250hPa' +
       '&forecast_days=16&timeformat=unixtime&timezone=GMT';
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = (await res.json()).hourly;
+      // fumaça, poeira e poluição no ar (transparência): só ~5 dias à frente
+      try {
+        const aq = await (await fetch('https://air-quality-api.open-meteo.com/v1/air-quality?latitude=' + lat.toFixed(3) + '&longitude=' + lon.toFixed(3) + '&hourly=aerosol_optical_depth&forecast_days=6&timeformat=unixtime&timezone=GMT')).json();
+        const byT = new Map((aq.hourly.time || []).map((t, i) => [t, aq.hourly.aerosol_optical_depth[i]]));
+        data.aod = data.time.map((t) => (byT.has(t) ? byT.get(t) : null));
+      } catch (e) { /* sem a transparência */ }
       const fresh = {}; // guarda só esse local (o cache não cresce)
       fresh[key] = { at: Date.now(), data };
       localStorage.setItem(FORECAST_CACHE_KEY, JSON.stringify(fresh));
@@ -360,7 +366,10 @@ window.Planner = (function () {
         cloud: hourly.cloud_cover[i], low: hourly.cloud_cover_low[i], mid: hourly.cloud_cover_mid[i], high: hourly.cloud_cover_high[i],
         rain: hourly.precipitation_probability[i], humidity: hourly.relative_humidity_2m[i],
         temp: hourly.temperature_2m[i], dew: hourly.dew_point_2m[i], wind: hourly.wind_speed_10m[i],
+        jet: hourly.wind_speed_250hPa ? hourly.wind_speed_250hPa[i] : null, aod: hourly.aod ? hourly.aod[i] : null,
       });
+      const h = hours[hours.length - 1];
+      h.seeing = seeingOf(h); h.transp = transpOf(h);
     });
     if (!hours.length) return null;
     const dark = hours.filter((h) => h.date >= new Date(night.darkStart.getTime() - 1800e3) && h.date <= night.darkEnd);
@@ -369,13 +378,33 @@ window.Planner = (function () {
     const cloud = avg('cloud');
     const clearHours = base.filter((h) => h.cloud < 30).length;
     const dewRisk = base.some((h) => h.temp != null && h.dew != null && h.temp - h.dew < 2.5);
+    const med = (arr) => { const a = arr.filter((x) => x != null).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
+    const seeing = med(base.map((h) => h.seeing)); const transp = med(base.map((h) => h.transp));
+    const jet = med(base.map((h) => h.jet)); const aod = med(base.map((h) => h.aod)); const high = med(base.map((h) => h.high));
     return {
-      hours, cloud, clearHours, dewRisk,
+      hours, cloud, clearHours, dewRisk, seeing, transp, jet, aod, high,
       rainMax: Math.max(...base.map((h) => h.rain || 0)),
       windMax: Math.round(Math.max(...base.map((h) => h.wind || 0))),
       verdict: cloud < 20 ? 'limpo' : cloud < 50 ? 'parcial' : 'nublado',
       stale: !!hourly.stale,
     };
+  }
+
+  /**
+   * Seeing (estabilidade do ar, 1–5): estimativa pelo vento da corrente de jato (~10 km de altura)
+   * e pelo vento no chão. Transparência (1–5): fumaça/poeira (AOD), nuvens altas finas e umidade.
+   */
+  function seeingOf(h) {
+    if (h.jet == null) return null;
+    let s = 5 - Math.max(0, Math.min(3, (h.jet - 50) / 40)) - Math.max(0, Math.min(1.5, ((h.wind || 0) - 20) / 15));
+    return Math.max(1, Math.min(5, Math.round(s)));
+  }
+  function transpOf(h) {
+    if (h.aod == null) return null;
+    let t = h.aod < 0.1 ? 5 : h.aod < 0.18 ? 4 : h.aod < 0.3 ? 3 : h.aod < 0.5 ? 2 : 1;
+    if (h.high > 40) t = Math.min(t, 2); else if (h.high > 20) t = Math.min(t, 3);
+    if (h.humidity > 92) t = Math.min(t, 3);
+    return t;
   }
 
   // ---------- plano salvo (por dispositivo) ----------

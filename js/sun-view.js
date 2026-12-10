@@ -239,6 +239,87 @@ window.SunView = (function () {
     return c;
   }
 
+  // ---------- regiões ativas marcadas nas imagens ----------
+
+  /** Posição de uma região no disco (unidades de raio; norte pra cima, oeste à direita) no instante "when". */
+  function regionXY(r, when, st, dataDate) {
+    const D = Math.PI / 180;
+    const t0 = Date.parse(dataDate + 'T00:00:00Z') + 864e5; // a NOAA dá a posição às 24h UTC do dia
+    const days = (new Date(when).getTime() - t0) / 864e5;
+    const lat = r.lat * D;
+    const west = (-r.lon + (13.45 - 2.3 * Math.sin(lat) ** 2) * days) * D; // NOAA: longitude negativa = oeste
+    const b0 = (st.B0 || 0) * D;
+    const vis = Math.cos(lat) * Math.cos(b0) * Math.cos(west) + Math.sin(lat) * Math.sin(b0);
+    return { x: Math.cos(lat) * Math.sin(west), y: Math.sin(lat) * Math.cos(b0) - Math.cos(lat) * Math.sin(b0) * Math.cos(west), vis };
+  }
+
+  /** Rótulos "AR 1234" sobre um disco: pts em unidades de raio (y pra cima), rPct = raio do disco em % da imagem. */
+  function labelsSvg(pts, rPct) {
+    const c = 50;
+    return `<svg class="sn-ar" viewBox="0 0 100 100" preserveAspectRatio="none">${pts.map((p) => {
+      const x = c + p.x * rPct; const y = c - p.y * rPct;
+      const right = x < 62;
+      return `<circle cx="${x}" cy="${y}" r="2.6" fill="none" stroke="#ffd166" stroke-width=".45"/>
+        <text x="${right ? x + 3.4 : x - 3.4}" y="${y + 1.2}" text-anchor="${right ? 'start' : 'end'}" font-size="3.6" fill="#ffd166" stroke="#000" stroke-width=".55" paint-order="stroke">${p.label}</text>`;
+    }).join('')}</svg>`;
+  }
+
+  /** Manchas na sua foto (recorte P&B achatado, 720 px): centroides em unidades de raio (y pra cima) e área. */
+  function findSpots(cv) {
+    const S2 = cv.width; const d = cv.getContext('2d').getImageData(0, 0, S2, S2).data;
+    const c0 = S2 / 2; const rr = (S2 / 2) / 1.015;
+    const dark = new Uint8Array(S2 * S2);
+    for (let y = 0; y < S2; y++) for (let x = 0; x < S2; x++) {
+      const q = Math.hypot(x + 0.5 - c0, y + 0.5 - c0) / rr;
+      if (q < 0.95 && d[(y * S2 + x) * 4] < 150) dark[y * S2 + x] = 1;
+    }
+    const seen = new Uint8Array(S2 * S2); const spots = [];
+    for (let i = 0; i < dark.length; i++) {
+      if (!dark[i] || seen[i]) continue;
+      const st = [i]; seen[i] = 1; let n = 0; let sx = 0; let sy = 0;
+      while (st.length) {
+        const k = st.pop(); const x = k % S2; const y = (k / S2) | 0; n++; sx += x; sy += y;
+        for (const nb of [k - 1, k + 1, k - S2, k + S2]) if (nb >= 0 && nb < dark.length && dark[nb] && !seen[nb]) { seen[nb] = 1; st.push(nb); }
+      }
+      if (n >= 3) spots.push({ x: (sx / n + 0.5 - c0) / rr, y: -(sy / n + 0.5 - c0) / rr, a: n });
+    }
+    // junta manchas vizinhas (uma região tem várias)
+    spots.sort((a, b) => b.a - a.a);
+    const groups = [];
+    spots.forEach((sp) => {
+      const g = groups.find((q) => Math.hypot(q.x - sp.x, q.y - sp.y) < 0.13);
+      if (g) { const t = g.a + sp.a; g.x = (g.x * g.a + sp.x * sp.a) / t; g.y = (g.y * g.a + sp.y * sp.a) / t; g.a = t; } else groups.push(Object.assign({}, sp));
+    });
+    return groups.filter((g) => g.a >= 5).slice(0, 25);
+  }
+
+  /** Acha giro (e espelho) da sua foto casando as manchas com as regiões da NOAA. */
+  function fitOrientation(spots, regs) {
+    const usable = regs.filter((r) => r.vis > 0.15);
+    if (usable.length < 2 || !spots.length) return null;
+    const D = Math.PI / 180;
+    const cost = (th, mir) => {
+      const c = Math.cos(th * D); const s = Math.sin(th * D);
+      let tot = 0; let hit = 0;
+      usable.forEach((r) => {
+        const x0 = mir ? -r.x : r.x;
+        const x = c * x0 - s * r.y; const y = s * x0 + c * r.y;
+        let best = Infinity;
+        spots.forEach((sp) => { const d = Math.hypot(sp.x - x, sp.y - y); if (d < best) best = d; });
+        const w = Math.max(0.3, Math.sqrt(r.area || 30) / 10);
+        tot += w * Math.min(best, 0.15) ** 2; if (best < 0.06) hit++;
+      });
+      return { tot, hit };
+    };
+    const res = [];
+    for (const mir of [false, true]) for (let th = 0; th < 360; th += 1) { const r = cost(th, mir); res.push({ th, mir, tot: r.tot, hit: r.hit }); }
+    res.sort((a, b) => a.tot - b.tot);
+    const best = res[0];
+    const rival = res.find((r) => r.mir !== best.mir || Math.min(Math.abs(r.th - best.th), 360 - Math.abs(r.th - best.th)) > 12);
+    const ok = best.hit >= 2 && best.hit >= Math.ceil(usable.length * 0.6) && rival && rival.tot > best.tot * 1.8 + 0.001;
+    return { th: best.th, mir: best.mir, hit: best.hit, n: usable.length, ok };
+  }
+
   function renderPhoto(root, p, ctx) {
     if (heroUrl) { URL.revokeObjectURL(heroUrl); heroUrl = null; }
     if (p.blob instanceof Blob) heroUrl = URL.createObjectURL(p.blob);
@@ -328,16 +409,17 @@ window.SunView = (function () {
                 <button class="mn-layer mn-layer--on" data-mine="color">Colorida</button>
                 <button class="mn-layer" data-mine="mono">Preto e branco (realça manchas)</button>
               </div>
-              <div class="sn-cmp__disc" id="sn-mine">${img ? '<span class="hint">Recortando o disco…</span>' : '<span class="hint">Sem imagem neste aparelho</span>'}</div>
+              <div class="sn-cmp__disc sn-ov-wrap" id="sn-mine">${img ? '<span class="hint">Recortando o disco…</span>' : '<span class="hint">Sem imagem neste aparelho</span>'}</div>
             </div>
             <div class="sn-cmp__col">
               <div class="sn-cmp__head">SDO (NASA)</div>
               <div class="mn-layers">
                 ${Object.entries(S().SDO).map(([k, v], i) => `<button class="mn-layer ${i === 0 ? 'mn-layer--on' : ''}" data-sdo="${k}">${esc(v.name)}</button>`).join('')}
               </div>
-              <div class="sn-cmp__disc"><img id="sn-sdo-img" src="${sdoCrop(when, 'hmi', st)}" alt="Imagem da SDO no mesmo instante" loading="lazy"></div>
+              <div class="sn-cmp__disc sn-ov-wrap"><img id="sn-sdo-img" src="${sdoCrop(when, 'hmi', st)}" alt="Imagem da SDO no mesmo instante" loading="lazy"><div id="sn-sdo-ar"></div></div>
             </div>
           </div>
+          <div class="sn-ar-row"><label><input type="checkbox" id="sn-ar-toggle" checked> Mostrar os números das regiões ativas (AR)</label><span class="hint" id="sn-ar-note"></span></div>
           <p class="hint" id="sn-sdo-note">Mesmo instante da sua foto, luz visível como a do filtro solar. Na SDO o norte do Sol fica pra cima; na sua foto ele pode estar girado ou espelhado (o S30 acompanha o céu girando a imagem).</p>
         </div>
 
@@ -358,13 +440,33 @@ window.SunView = (function () {
       const d = new Date(when); d.setHours(h, m, 0, 0);
       ctx.onUpdate({ captureDate: d.toISOString(), timeSet: true, sunRegions: null });
     });
+    let sdoKind = 'hmi'; let regData = null; let fit = null;
+    const arOn = () => { const t = root.querySelector('#sn-ar-toggle'); return !t || t.checked; };
+    function drawAr() {
+      const sdoBox = root.querySelector('#sn-sdo-ar'); const note = root.querySelector('#sn-ar-note');
+      if (!sdoBox) return;
+      sdoBox.innerHTML = ''; const old = mineBox && mineBox.querySelector('.sn-ar'); if (old) old.remove();
+      if (!regData || !regData.regions.length || !arOn()) { if (note) note.textContent = ''; return; }
+      const regs = regData.regions.map((r) => Object.assign(regionXY(r, when, st, regData.date), { label: 'AR ' + r.region, area: r.area }));
+      const vis = regs.filter((r) => r.vis > 0);
+      sdoBox.innerHTML = labelsSvg(vis, 50 / (sdoKind === 'hmi' ? 1.01 : 1.12));
+      if (fit && fit.ok && mineBox) {
+        const D = Math.PI / 180; const c = Math.cos(fit.th * D); const s = Math.sin(fit.th * D);
+        const pts = vis.map((r) => { const x0 = fit.mir ? -r.x : r.x; return { x: c * x0 - s * r.y, y: s * x0 + c * r.y, label: r.label }; });
+        mineBox.insertAdjacentHTML('beforeend', labelsSvg(pts, 50 / 1.015));
+        if (note) note.textContent = `Na sua foto, as manchas foram casadas sozinhas com as posições da NOAA (${fit.hit} de ${fit.n} regiões).`;
+      } else if (note) note.textContent = fit === null ? '' : 'Na sua foto não deu pra casar as manchas com segurança (poucas manchas visíveis ou nuvem) — os números ficam só na SDO.';
+    }
     const sdoNotes = { hmi: 'Mesmo instante da sua foto, luz visível como a do filtro solar. Na SDO o norte do Sol fica pra cima; na sua foto ele pode estar girado ou espelhado (o S30 acompanha o céu girando a imagem).', a304: 'Ultravioleta: a cromosfera, camada logo acima da superfície. Aparecem as protuberâncias na borda e os filamentos escuros. Invisível pro filtro branco.', a171: 'Ultravioleta extremo: a coroa a ~1 milhão de °C. Os arcos brilhantes são campos magnéticos saindo das regiões ativas.' };
     root.querySelectorAll('[data-sdo]').forEach((b) => b.addEventListener('click', () => {
       root.querySelectorAll('[data-sdo]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
       root.querySelector('#sn-sdo-img').src = sdoCrop(when, b.dataset.sdo, st);
+      sdoKind = b.dataset.sdo; drawAr();
       root.querySelector('#sn-sdo-note').textContent = sdoNotes[b.dataset.sdo];
     }));
     loadCycle(root.querySelector('#sn-cycle'), when);
+    const arT = root.querySelector('#sn-ar-toggle');
+    if (arT) arT.addEventListener('change', drawAr);
 
     // sua foto recortada no disco, colorida ou em P&B realçando as manchas
     const mineBox = root.querySelector('#sn-mine');
@@ -372,14 +474,22 @@ window.SunView = (function () {
       const views = {};
       const showMine = (mode) => {
         if (!views[mode]) return;
-        mineBox.innerHTML = ''; mineBox.appendChild(views[mode]);
+        mineBox.innerHTML = ''; mineBox.appendChild(views[mode]); drawAr();
       };
+      const tryFit = () => {
+        if (!views.mono || !regData) return;
+        const regs = regData.regions.map((r) => Object.assign(regionXY(r, when, st, regData.date), { area: r.area }));
+        fit = fitOrientation(findSpots(views.mono), regs) || { ok: false };
+        drawAr();
+      };
+      root.querySelector('.sn-photo').addEventListener('sn-regions', tryFit);
       loadImage(img).then((im) => {
         const disc = findDisc(im);
         if (!disc) { mineBox.innerHTML = '<span class="hint">Não achei o disco do Sol nesta foto.</span>'; return; }
         views.color = cropDisc(im, disc, false);
         views.mono = cropDisc(im, disc, true);
         showMine(root.querySelector('[data-mine].mn-layer--on').dataset.mine);
+        tryFit();
       }).catch(() => { mineBox.innerHTML = '<span class="hint">Não consegui abrir a foto.</span>'; });
       root.querySelectorAll('[data-mine]').forEach((b) => b.addEventListener('click', () => {
         root.querySelectorAll('[data-mine]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
@@ -391,6 +501,7 @@ window.SunView = (function () {
     const regBox = root.querySelector('#sn-regions');
     const chip = root.querySelector('#sn-chip-regions');
     const show = (data) => {
+      regData = data; drawAr(); root.querySelector('.sn-photo').dispatchEvent(new Event('sn-regions'));
       chip.textContent = data && data.regions.length ? `☀ ${data.regions.length} ${data.regions.length === 1 ? 'região' : 'regiões'} ativa${data.regions.length === 1 ? '' : 's'}` : '☀ sem regiões numeradas';
       regBox.innerHTML = data && data.regions.length ? regionsTable(data) : `<p class="hint">${data ? 'Nenhuma região numerada nesse dia: Sol sem manchas.' : 'A NOAA só deixa online os últimos ~30 dias, e esta foto é mais antiga. Fotos novas ficam com os dados guardados.'}</p>`;
     };
