@@ -37,10 +37,95 @@ window.PhotometryView = (function () {
   }
   function typeLabel(s) {
     const t = s.type || '';
-    if (s.kind === 'ecl') return t === 'EW' ? 'Eclipsante de contato' : 'Binária eclipsante';
-    if (s.kind === 'ceph') return t;
-    return t;
+    const i = infoOf(s);
+    return i ? i.t.replace(/ \(.*\)$/, '') : t;
   }
+  // explicações pra quem está começando: o que é, o que aparece na curva, o que medir
+  const INFO = {
+    EW: {
+      t: 'Eclipsante de contato (tipo W UMa)',
+      what: 'Duas estrelas tão próximas que se encostam e dividem uma "casca" de gás, com formato de amendoim. Elas giram uma em volta da outra em poucas horas e, vistas de lado, uma passa na frente da outra o tempo todo.',
+      curve: 'A curva sobe e desce sem parar, como uma onda, com dois mínimos por volta (um levemente mais fundo que o outro). Não existe "tempo parado" entre os eclipses.',
+      why: 'Medindo o instante exato dos mínimos (O−C) ao longo dos anos dá pra ver se as estrelas estão trocando gás e o período está mudando.',
+    },
+    EA: {
+      t: 'Binária eclipsante (tipo Algol)',
+      what: 'Duas estrelas separadas orbitando uma à outra. A Terra fica quase no plano da órbita, então de tempos em tempos uma passa na frente da outra e bloqueia parte da luz — um eclipse, como o da Lua, só que entre estrelas.',
+      curve: 'Brilho quase constante a maior parte do tempo e, de repente, uma queda em "V" ou "U" que dura poucas horas. Às vezes há um segundo mínimo, bem raso, no meio do período.',
+      why: 'O horário do mínimo é previsto com precisão de minutos. Se o seu chegar adiantado ou atrasado (O−C), pode ser a órbita mudando ou uma terceira estrela puxando o par.',
+    },
+    EB: {
+      t: 'Binária eclipsante (tipo Beta Lyrae)',
+      what: 'Duas estrelas bem próximas que se deformam pela gravidade uma da outra, ficando ovais. Além dos eclipses, a área visível das estrelas muda enquanto elas giram.',
+      curve: 'Variação contínua, sem trechos parados, com um mínimo fundo (eclipse principal) e outro mais raso no meio do período.',
+      why: 'Mesma ciência das eclipsantes: o instante dos mínimos (O−C) mostra mudanças na órbita e troca de matéria entre as estrelas.',
+    },
+    puls: {
+      t: 'Pulsante rápida (Delta Scuti de grande amplitude)',
+      what: 'Uma estrela só, um pouco maior e mais quente que o Sol, que "respira": incha e encolhe em ritmo regular, ficando mais e menos brilhante.',
+      curve: 'Subida rápida até o máximo e descida mais lenta, repetindo a cada uma ou duas horas. Algumas têm dois ritmos misturados, e a altura dos picos muda de ciclo para ciclo.',
+      why: 'Em uma única noite você registra vários ciclos completos — ótimo pra aprender e pra um card bonito. O horário dos máximos ao longo dos anos mostra a estrela evoluindo.',
+    },
+    ceph: {
+      t: 'Cefeida',
+      what: 'Uma supergigante amarela, milhares de vezes mais luminosa que o Sol, que pulsa com período de dias. Há uma regra descoberta por Henrietta Leavitt: quanto mais lento o ciclo, mais luminosa a estrela.',
+      curve: 'Subida rápida até o máximo e descida lenta, em "dente de serra", repetindo com regularidade de relógio. Uma medida por noite, em várias noites, monta o ciclo inteiro.',
+      why: 'Sabendo o período você descobre a luminosidade real; comparando com o brilho que você mede, sai a distância. Foi assim que Hubble mediu a distância até outras galáxias.',
+    },
+    cw: {
+      t: 'Cefeida tipo II (W Virginis)',
+      what: 'Parecida com uma Cefeida, mas é uma estrela velha e de pouca massa, de populações antigas da galáxia. Também pulsa com período de dias.',
+      curve: 'Ciclo regular de subida e descida, às vezes com um "ombro" na descida.',
+      why: 'Tem a sua própria regra período-luminosidade (mais fraca que a das Cefeidas clássicas), então também dá pra estimar a distância.',
+    },
+    M: {
+      t: 'Variável tipo Mira',
+      what: 'Uma gigante vermelha no fim da vida, centenas de vezes maior que o Sol, que pulsa lentamente. A cada ciclo ela forma moléculas e poeira na atmosfera que escurecem a luz visível.',
+      curve: 'Uma onda enorme e lenta: sobe e desce várias magnitudes (centenas de vezes em brilho) ao longo de quase um ano. Cada máximo tem uma altura diferente.',
+      why: 'Uma medida por semana já monta a curva. As Miras são das estrelas mais acompanhadas pela AAVSO, e os dados ajudam a entender como estrelas como o Sol vão morrer.',
+    },
+    long: {
+      t: 'Gigante variável de longo período',
+      what: 'Uma estrela gigante ou supergigante, inchada e instável, que pulsa de forma só meio regular, às vezes com poeira à sua volta.',
+      curve: 'Variações lentas, de semanas a meses, com ciclos que não se repetem exatamente iguais.',
+      why: 'Como não dá pra prever, só observação constante mostra o que ela está fazendo. Uma medida por semana basta.',
+    },
+    SDOR: {
+      t: 'Variável luminosa azul (Eta Carinae)',
+      what: 'Uma das estrelas mais massivas conhecidas (umas 100 vezes o Sol), instável, em par com outra estrela gigante. Em 1843 teve uma erupção que a fez a 2ª estrela mais brilhante do céu.',
+      curve: 'Mudanças lentas ao longo de anos, com pequenos eventos a cada 5,5 anos quando as duas estrelas passam perto uma da outra.',
+      why: 'É candidata a explodir como supernova (num futuro astronômico). Acompanhar o brilho dela por anos é registrar a história de um monstro.',
+    },
+    nova: {
+      t: 'Nova recorrente',
+      what: 'Uma anã branca (o núcleo morto de uma estrela) roubando gás de uma gigante vermelha vizinha. Quando acumula gás suficiente, a superfície explode numa reação nuclear — sem destruir a estrela, por isso se repete.',
+      curve: 'Fica parada e fraca por décadas e, de repente, sobe milhares de vezes em brilho em poucas horas; depois apaga em dias a semanas.',
+      why: 'T CrB explodiu em 1866 e 1946 e está "atrasada". Ter as suas medidas de antes e flagrar o começo da explosão é o tipo de dado que os profissionais querem.',
+    },
+    RCB: {
+      t: 'Variável R Coronae Borealis',
+      what: 'Uma supergigante rica em carbono e quase sem hidrogênio. De vez em quando ela solta uma nuvem de fuligem que tampa a estrela por meses.',
+      curve: 'Brilho constante por meses ou anos e, sem aviso, uma queda enorme (de 6 pra 14 de magnitude). A volta é lenta.',
+      why: 'Ninguém sabe prever as quedas: flagrar o começo de uma ajuda a entender como a poeira se forma.',
+    },
+  };
+  function infoOf(s) {
+    const t = String(s.type || '');
+    if (s.kind === 'ecl') return INFO[/EW/.test(t) ? 'EW' : /EB/.test(t) ? 'EB' : 'EA'];
+    if (s.kind === 'ceph') return /W Vir|CW/.test(t) ? INFO.cw : INFO.ceph;
+    if (s.kind === 'puls') return INFO.puls;
+    if (s.kind === 'long') return /Mira|^M/.test(t) ? INFO.M : /S Dor|SDOR/.test(t) ? INFO.SDOR : INFO.long;
+    if (/R CrB|RCB/.test(t)) return INFO.RCB;
+    if (/nova|NR/i.test(t)) return INFO.nova;
+    return null;
+  }
+  function infoHtml(s, open) {
+    const i = infoOf(s);
+    if (!i) return '';
+    return `<details class="ph-info"${open ? ' open' : ''}><summary>ℹ O que é uma ${esc(i.t)}?</summary>
+      <p><b>O que é:</b> ${esc(i.what)}</p><p><b>Na curva de luz:</b> ${esc(i.curve)}</p><p><b>Por que medir:</b> ${esc(i.why)}</p></details>`;
+  }
+
   function periodTxt(p) {
     if (!p) return '';
     if (p < 1) { const h = p * 24; return Math.floor(h) + 'h' + String(Math.round((h % 1) * 60)).padStart(2, '0'); }
@@ -179,6 +264,7 @@ window.PhotometryView = (function () {
                 <div class="ph-target__name">${esc(x.s.name)} <span class="pv-muted">${esc(typeLabel(x.s))} · mag ${fmt(x.s.max, 1)}–${fmt(x.s.min, 1)}</span></div>
                 <div class="ph-target__ev">${eventTxt(x)}</div>
                 ${x.s.why ? `<div class="ph-target__why">${esc(x.s.why)}</div>` : ''}
+                ${infoHtml(x.s)}
               </div>
               <div class="ph-target__side"><span>${fmt(x.hours, 1)} h visível</span><span>${expHint(x.s)}</span></div>
             </div>`).join('')}`).join('')}
@@ -279,6 +365,7 @@ window.PhotometryView = (function () {
       <h1 class="detail-title__name" style="margin-bottom:4px;">${esc(s.name)}</h1>
       <div class="ph-sub">${esc(typeLabel(s))}${s.period ? ' · período ' + periodTxt(s.period) : ''}${s.max != null ? ' · mag ' + fmt(s.max, 2) + '–' + fmt(s.min, 2) : ''}${s.auid ? ' · AUID ' + esc(s.auid) : ''}</div>
       ${s.why ? `<p class="ph-lead">${esc(s.why)}</p>` : ''}
+      ${infoHtml(s, !obs.length)}
       <div class="ph-actions">
         <label class="btn-primary ph-file">🔬 Medir FITS<input type="file" accept=".fit,.fits,.fts" multiple data-ph="fits-here" hidden></label>
         <label class="btn-secondary ph-file">📄 Importar CSV<input type="file" accept=".csv,.txt,text/csv" data-ph="csv" hidden></label>
@@ -453,7 +540,9 @@ window.PhotometryView = (function () {
   function wire(root, star) {
     const back = root.querySelector('#btn-back');
     if (back) back.addEventListener('click', () => { location.hash = star ? '#/photometry' : '#/'; });
-    root.querySelectorAll('[data-ph-open]').forEach((el) => el.addEventListener('click', () => { location.hash = '#/photometry/' + encodeURIComponent(el.dataset.phOpen); }));
+    root.querySelectorAll('[data-ph-open]').forEach((el) => el.addEventListener('click', (ev) => {
+      if (ev.target.closest('.ph-info')) return; // abrir a explicação não troca de página
+      location.hash = '#/photometry/' + encodeURIComponent(el.dataset.phOpen); }));
     const csv = root.querySelector('[data-ph="csv"]');
     if (csv) csv.addEventListener('change', () => { if (csv.files[0]) importCsv(csv.files[0]); });
     const fits = root.querySelector('[data-ph="fits"]');

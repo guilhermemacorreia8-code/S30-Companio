@@ -1996,3 +1996,10 @@ label.fs-slider[hidden] { display: none; }
 .ph-guide b { color: var(--ink-primary); }
 @media (max-width: 600px) { .ph-target { flex-direction: column; } .ph-target__side { flex-direction: row; align-items: center; } }
 .ph-actions .btn-primary, .ph-actions .btn-secondary { width: auto; flex: 0 0 auto; }
+.ph-info { margin-top: 8px; font-size: 13px; line-height: 1.6; max-width: 760px; }
+.ph-info summary { cursor: pointer; color: var(--accent-ion); font-size: 12px; list-style: none; display: inline-block; padding: 3px 10px; border: 1px solid rgba(94,200,216,.35); border-radius: 999px; }
+.ph-info summary::-webkit-details-marker { display: none; }
+.ph-info[open] summary { margin-bottom: 6px; }
+.ph-info p { margin: 4px 0; color: var(--ink-dim); }
+.ph-info b { color: var(--ink-primary); font-weight: 600; }
+.ph-view > .ph-info { background: var(--bg-panel); border: 1px solid var(--border-hairline); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
