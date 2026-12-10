@@ -99,6 +99,75 @@ window.Catalog = (function () {
     });
   }
 
+  /**
+   * Acha a ficha certa pra um nome digitado (ou cria uma completa):
+   * 1) ficha que você já tem pro mesmo alvo ("Nebulosa da Lagoa" → M8);
+   * 2) alvo conhecido do catálogo de referência → ficha com catálogo, constelação, RA/Dec, mag, tamanho;
+   * 3) desconhecido → ficha simples, com as coordenadas do FITS se houver.
+   * Retorna { object, how: 'existing' | 'catalog' | 'custom' }.
+   */
+  async function resolveOrCreate({ name, type, fits, forceNew }) {
+    const OM = window.ObjectMatch;
+    const all = await window.DB.getAllObjects();
+    const alive = all.filter((o) => !o.deleted);
+    const special = type === 'planeta' || type === 'paisagem';
+    if (OM && !forceNew) {
+      const ex = OM.findExisting(name, alive);
+      if (ex) return { object: ex, how: 'existing' };
+    }
+    const uniqueId = (base) => {
+      let id = base; let n = 2;
+      while (alive.some((o) => o.id === id)) id = base + '_' + (n++);
+      return id;
+    };
+    const ref = OM && !special ? OM.lookup(name) : null;
+    if (ref) {
+      const base = OM.objectFromRef(ref);
+      const obj = await window.DB.upsertObject({ ...base, id: uniqueId(base.id), custom: true });
+      return { object: obj, how: 'catalog' };
+    }
+    const c = OM && fits ? OM.fitsCoords(fits) : null;
+    const obj = await window.DB.upsertObject({
+      id: uniqueId(name.trim().toUpperCase().replace(/\s+/g, '_')),
+      commonName: name.trim(),
+      catalog: '—',
+      type: type || 'outro',
+      constellation: '—',
+      ra: c ? OM.fmtRA(c.ra) : '—',
+      dec: c ? OM.fmtDec(c.dec) : '—',
+      magnitude: null,
+      custom: true,
+    });
+    return { object: obj, how: 'custom' };
+  }
+
+  /** Exclui a ficha (marca como apagada pra sincronizar a exclusão). Só sem fotos — com fotos, use mergeObjects. */
+  async function deleteObject(id) {
+    const photos = await window.DB.getPhotosByObject(id);
+    if (photos.length) throw new Error('A ficha ainda tem fotos.');
+    const o = await window.DB.getObject(id);
+    if (!o) return;
+    await window.DB.upsertObject({ id: o.id, commonName: o.commonName, catalog: o.catalog, type: o.type, custom: o.custom, deleted: true, deletedAt: new Date().toISOString() });
+  }
+
+  /** Junta a ficha `fromId` na `intoId`: move as fotos/sessões, completa campos vazios e apaga a duplicada. */
+  async function mergeObjects(fromId, intoId) {
+    if (fromId === intoId) return 0;
+    const [from, into] = await Promise.all([window.DB.getObject(fromId), window.DB.getObject(intoId)]);
+    if (!from || !into) throw new Error('Ficha não encontrada.');
+    const photos = await window.DB.getPhotosByObject(fromId);
+    for (const p of photos) await window.DB.updatePhoto(p.id, { objectId: intoId });
+    const empty = (v) => v == null || v === '' || v === '—';
+    const patch = {};
+    Object.keys(from).forEach((k) => {
+      if (['id', 'commonName', 'catalog', 'custom', 'updatedAt', 'syncedAt', 'deleted', 'deletedAt'].includes(k)) return;
+      if (empty(into[k]) && !empty(from[k])) patch[k] = from[k];
+    });
+    if (Object.keys(patch).length) await window.DB.upsertObject({ ...into, ...patch });
+    await window.DB.upsertObject({ id: from.id, commonName: from.commonName, catalog: from.catalog, type: from.type, custom: from.custom, deleted: true, deletedAt: new Date().toISOString(), mergedInto: intoId });
+    return photos.length;
+  }
+
   // FOV real medido: 150mm, sensor IMX662 1920×1080, ~3.99"/px
   const S30_FOV_ARCMIN = { width: 127.60, height: 71.78 };
 
@@ -107,5 +176,5 @@ window.Catalog = (function () {
     return Math.round((sizeArcmin / S30_FOV_ARCMIN.height) * 100);
   }
 
-  return { SEED, seedIfEmpty, findById, createCustomObject, getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
+  return { SEED, seedIfEmpty, findById, createCustomObject, resolveOrCreate, deleteObject, mergeObjects,getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
 })();

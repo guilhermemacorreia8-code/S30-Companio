@@ -1154,7 +1154,7 @@ window.UI = (function () {
 
   // ---------- Modal de novo alvo manual (sem foto nem sessão) ----------
 
-  function openAddObjectForm({ onSubmit }) {
+  function openAddObjectForm({ onSubmit, objectsList }) {
     modalRoot().innerHTML = `
       <div class="modal-overlay" id="add-object-overlay">
         <div class="modal">
@@ -1163,7 +1163,10 @@ window.UI = (function () {
 
           <div class="form-field">
             <label>Nome comum</label>
-            <input type="text" id="newobj-field-name" placeholder="ex: Rosette Nebula" />
+            <input type="text" id="newobj-field-name" placeholder="ex: Rosette, Lagoa, M8, NGC 6523…" autocomplete="off" />
+            <div class="om-suggest" id="newobj-suggest"></div>
+            <div class="om-status" id="newobj-status"></div>
+            <label class="om-force" id="newobj-force-wrap" hidden><input type="checkbox" id="newobj-force" /> Criar uma ficha separada mesmo assim</label>
           </div>
 
           <div class="form-field">
@@ -1191,6 +1194,16 @@ window.UI = (function () {
       </div>`;
 
     document.getElementById('btn-cancel-newobj').addEventListener('click', closeModal);
+    wireNameMatch({
+      input: document.getElementById('newobj-field-name'),
+      typeSelect: document.getElementById('newobj-field-type'),
+      suggestEl: document.getElementById('newobj-suggest'),
+      statusEl: document.getElementById('newobj-status'),
+      forceWrap: document.getElementById('newobj-force-wrap'),
+      forceBox: document.getElementById('newobj-force'),
+      objects: objectsList || [],
+      onPickExisting: (id) => { closeModal(); location.hash = '#/object/' + encodeURIComponent(id); },
+    });
 
     document.getElementById('btn-confirm-newobj').addEventListener('click', async () => {
       const commonName = document.getElementById('newobj-field-name').value.trim();
@@ -1202,6 +1215,7 @@ window.UI = (function () {
         commonName,
         catalog: document.getElementById('newobj-field-catalog').value.trim() || '—',
         type: document.getElementById('newobj-field-type').value,
+        forceNew: document.getElementById('newobj-force').checked,
       };
       closeModal();
       await onSubmit(formData);
@@ -1332,7 +1346,7 @@ window.UI = (function () {
 
   // ---------- Modal de upload/formulário ----------
 
-  function openUploadForm({ file, exif, objectIdHint, onSubmit, onCancel, objectsList, defaultLocation, preOrig }) {
+  function openUploadForm({ file, exif, objectIdHint, newNameGuess, onSubmit, onCancel, objectsList, defaultLocation, preOrig }) {
     const previewUrl = URL.createObjectURL(file);
     const dateValue = exif.dateTimeOriginal
       ? exif.dateTimeOriginal.slice(0, 10)
@@ -1354,7 +1368,10 @@ window.UI = (function () {
           <div id="new-object-fields" style="display:none;">
             <div class="form-field">
               <label>Nome do objeto</label>
-              <input type="text" id="field-new-name" placeholder="ex: NGC 2237 - Rosette" />
+              <input type="text" id="field-new-name" placeholder="ex: Lagoa, M8, NGC 6523, Helix…" autocomplete="off" value="${escapeHtml(newNameGuess || '')}" />
+              <div class="om-suggest" id="new-name-suggest"></div>
+              <div class="om-status" id="new-name-status"></div>
+              <label class="om-force" id="new-name-force-wrap" hidden><input type="checkbox" id="new-name-force" /> Criar uma ficha separada mesmo assim</label>
             </div>
             <div class="form-field">
               <label>Tipo</label>
@@ -1497,6 +1514,17 @@ ${origFileBlock('up-')}
       newFields.style.display = selectObj.value === '__new__' ? 'block' : 'none';
     });
     if (selectObj.value === '__new__') newFields.style.display = 'block';
+    wireNameMatch({
+      input: document.getElementById('field-new-name'),
+      typeSelect: document.getElementById('field-new-type'),
+      suggestEl: document.getElementById('new-name-suggest'),
+      statusEl: document.getElementById('new-name-status'),
+      forceWrap: document.getElementById('new-name-force-wrap'),
+      forceBox: document.getElementById('new-name-force'),
+      objects: objectsList || [],
+      fits: preOrig && preOrig.fits,
+      onPickExisting: (id) => { selectObj.value = id; selectObj.dispatchEvent(new Event('change')); },
+    });
 
     const newTypeSelect = document.getElementById('field-new-type');
     function isPlanetSelected() {
@@ -1545,6 +1573,7 @@ ${origFileBlock('up-')}
         isNewObject,
         newObjectName: document.getElementById('field-new-name').value.trim(),
         newObjectType: document.getElementById('field-new-type').value,
+        forceNewObject: document.getElementById('new-name-force').checked,
         captureDate: document.getElementById('field-date').value,
         exposureSeconds,
         frames,
@@ -1573,6 +1602,106 @@ ${origFileBlock('up-')}
 
       closeModal();
       await onSubmit(formData);
+    });
+  }
+
+  /**
+   * Reconhecimento ao vivo do nome digitado: avisa se a ficha já existe (a foto vai pra ela),
+   * se o alvo é conhecido (ficha nasce completa) ou se vai criar uma ficha simples.
+   */
+  function wireNameMatch({ input, typeSelect, suggestEl, statusEl, forceWrap, forceBox, objects, fits, onPickExisting }) {
+    const OM = window.ObjectMatch;
+    if (!OM || !input) return;
+    const conName = (abbr) => { const c = window.SkyData && window.SkyData.CONSTELLATIONS && window.SkyData.CONSTELLATIONS[abbr]; return c ? c.n : abbr; };
+    function update() {
+      const text = input.value.trim();
+      const special = typeSelect && (typeSelect.value === 'planeta' || typeSelect.value === 'paisagem');
+      forceWrap.hidden = true;
+      if (!text) { statusEl.innerHTML = ''; suggestEl.innerHTML = ''; return; }
+      const ex = OM.findExisting(text, objects);
+      const ref = special ? null : OM.lookup(text);
+      if (ex && !(forceBox && forceBox.checked)) {
+        statusEl.className = 'om-status om-status--existing';
+        statusEl.innerHTML = `✓ Você já tem essa ficha: <b>${escapeHtml(ex.catalog && ex.catalog !== '—' ? ex.catalog + ' — ' : '')}${escapeHtml(ex.commonName)}</b>. A foto vai pra ela.`;
+        forceWrap.hidden = false;
+      } else if (ref) {
+        statusEl.className = 'om-status om-status--catalog';
+        const bits = [conName(ref.con), OM.TYPE_MAP[ref.type] ? TYPE_LABELS[OM.TYPE_MAP[ref.type]] : null, ref.mag != null ? 'mag ' + ref.mag : null, ref.size ? Math.round(ref.size) + "′" : null].filter(Boolean);
+        statusEl.innerHTML = `★ Reconhecido: <b>${escapeHtml(OM.label(ref))} — ${escapeHtml(OM.displayName(ref))}</b> · ${escapeHtml(bits.join(' · '))}. A ficha nova já vem com coordenadas e detalhes. <span class="om-credit" title="OpenNGC, de Mattia Verga — CC-BY-SA 4.0">Dados: OpenNGC</span>`;
+        if (typeSelect && OM.TYPE_MAP[ref.type]) typeSelect.value = OM.TYPE_MAP[ref.type];
+        if (ex) forceWrap.hidden = false;
+      } else {
+        statusEl.className = 'om-status';
+        const c = OM.fitsCoords(fits);
+        statusEl.textContent = special ? '' : (c ? 'Não achei esse nome no catálogo — a ficha nova usa as coordenadas do FITS.' : 'Não achei esse nome no catálogo — vai criar uma ficha simples (sem coordenadas). Dica: tente o número (M, NGC, IC).');
+        if (ex) forceWrap.hidden = false;
+      }
+      const sugg = special ? [] : OM.suggest(text, objects, 5);
+      suggestEl.innerHTML = sugg.map((s, i) => s.kind === 'mine'
+        ? `<button type="button" class="om-chip om-chip--mine" data-i="${i}">📁 ${escapeHtml(s.object.catalog && s.object.catalog !== '—' ? s.object.catalog + ' ' : '')}${escapeHtml(s.object.commonName)}</button>`
+        : `<button type="button" class="om-chip" data-i="${i}">${escapeHtml(s.label)} · ${escapeHtml(s.name)}</button>`).join('');
+      suggestEl.querySelectorAll('.om-chip').forEach((b) => b.addEventListener('click', () => {
+        const s = sugg[+b.dataset.i];
+        if (s.kind === 'mine' && onPickExisting) { onPickExisting(s.object.id); return; }
+        input.value = s.kind === 'mine' ? s.object.commonName : s.name;
+        update();
+      }));
+    }
+    input.addEventListener('input', update);
+    if (typeSelect) typeSelect.addEventListener('change', update);
+    if (forceBox) forceBox.addEventListener('change', update);
+    update();
+  }
+
+  /** Gerenciar ficha: juntar com outra (move as fotos) ou excluir. */
+  function openManageObject({ obj, photoCount, objectsList, suggested, onMerge, onDelete }) {
+    const others = (objectsList || []).filter((o) => o.id !== obj.id && o.type !== 'paisagem');
+    const sugIds = new Set((suggested || []).map((o) => o.id));
+    const optLabel = (o) => escapeHtml((o.catalog && o.catalog !== '—' ? o.catalog + ' — ' : '') + o.commonName);
+    const sorted = (suggested || []).concat(others.filter((o) => !sugIds.has(o.id)));
+    modalRoot().innerHTML = `
+      <div class="modal-overlay" id="manage-object-overlay">
+        <div class="modal">
+          <h2 class="modal__title">Ficha: ${escapeHtml(obj.commonName)}</h2>
+          <div class="form-field">
+            <label>Juntar com outra ficha</label>
+            <select id="merge-target">
+              <option value="">Escolha a ficha que fica…</option>
+              ${(suggested || []).length ? `<optgroup label="Parece o mesmo alvo">${suggested.map((o) => `<option value="${escapeHtml(o.id)}">${optLabel(o)}</option>`).join('')}</optgroup>` : ''}
+              <optgroup label="Todas">${sorted.filter((o) => !sugIds.has(o.id)).map((o) => `<option value="${escapeHtml(o.id)}">${optLabel(o)}</option>`).join('')}</optgroup>
+            </select>
+            <div class="hint">${photoCount ? `As ${photoCount} foto(s)/sessão(ões) desta ficha passam pra escolhida, e esta ficha é apagada.` : 'Esta ficha não tem fotos; ela é apagada e fica só a escolhida.'}</div>
+          </div>
+          <div class="modal__actions">
+            <button class="btn-secondary" id="btn-manage-cancel">Fechar</button>
+            <button class="btn-primary" id="btn-merge-object" style="margin-left:0;" disabled>Juntar</button>
+          </div>
+          <hr class="om-sep">
+          <div class="form-field">
+            <label>Excluir ficha</label>
+            <div class="hint">${photoCount ? 'Esta ficha tem fotos — junte com outra ficha (acima) ou apague as fotos antes de excluir.' : 'A ficha some deste e dos seus outros aparelhos (via Google Drive).'}</div>
+          </div>
+          <div class="modal__actions"><button class="btn-danger" id="btn-delete-object" ${photoCount ? 'disabled' : ''}>Excluir ficha</button></div>
+        </div>
+      </div>`;
+    const sel = document.getElementById('merge-target');
+    const mergeBtn = document.getElementById('btn-merge-object');
+    if ((suggested || []).length) { sel.value = suggested[0].id; mergeBtn.disabled = false; }
+    sel.addEventListener('change', () => { mergeBtn.disabled = !sel.value; });
+    document.getElementById('btn-manage-cancel').addEventListener('click', closeModal);
+    mergeBtn.addEventListener('click', async () => {
+      const into = (objectsList || []).find((o) => o.id === sel.value);
+      if (!into) return;
+      if (!confirm(`Juntar "${obj.commonName}" em "${into.commonName}"?
+
+As fotos passam pra "${into.commonName}" e a ficha "${obj.commonName}" é apagada.`)) return;
+      closeModal();
+      await onMerge(into.id);
+    });
+    document.getElementById('btn-delete-object').addEventListener('click', async () => {
+      if (!confirm(`Excluir a ficha "${obj.commonName}"? Não dá pra desfazer.`)) return;
+      closeModal();
+      await onDelete();
     });
   }
 
@@ -2224,6 +2353,7 @@ ${origFileBlock('ed-')}
     origFields,
     openSessionForm,
     openAddObjectForm,
+    openManageObject,
     renderAtlasSuggestions,
     wireAtlasSuggestions,
     closeModal,

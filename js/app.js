@@ -299,6 +299,8 @@ python3 -m http.server 8000</pre>
         if (!photosByObject[p.objectId]) photosByObject[p.objectId] = [];
         photosByObject[p.objectId].push(p);
       });
+    // fichas excluídas/juntadas somem — mas nunca uma que ainda tenha fotos (rede de segurança do sync)
+    allObjects = allObjects.filter((o) => !o.deleted || (photosByObject[o.id] || []).length);
 
     if (window.MilkyWay) {
       const landscapeIds = new Set(allObjects.filter((o) => o.type === 'paisagem').map((o) => o.id));
@@ -566,7 +568,7 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-back').addEventListener('click', () => { location.hash = '#/'; });
     window.UI.wireCoveragePanel(data, {
       onAddTarget: async (messierId, type) => {
-        await window.Catalog.createCustomObject({ id: messierId, commonName: messierId, catalog: messierId, type });
+        await window.Catalog.resolveOrCreate({ name: messierId, type });
         await refreshData();
         renderCoverageView(); // re-renderiza no lugar, mantendo o "caça" fluindo
       },
@@ -672,6 +674,44 @@ python3 -m http.server 8000</pre>
       card.addEventListener('click', open);
       card.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
     });
+    if (!activeTypeFilter && !searchTerm) renderDuplicateBanner();
+  }
+
+  /** Aviso de fichas que parecem o mesmo alvo (ex.: "Nebulosa da Lagoa" × M8), com "Juntar" num clique. */
+  const DUP_DISMISS_KEY = 's30-dup-dismissed';
+  function renderDuplicateBanner() {
+    if (!window.ObjectMatch) return;
+    const host = document.getElementById('app-root');
+    if (!host) return;
+    let dismissed = [];
+    try { dismissed = JSON.parse(localStorage.getItem(DUP_DISMISS_KEY) || '[]'); } catch (e) { /* ignora */ }
+    const groupId = (g) => [g.primary.id].concat(g.others.map((o) => o.id)).sort().join('|');
+    const groups = window.ObjectMatch.duplicateGroups(allObjects, photosByObject).filter((g) => !dismissed.includes(groupId(g)));
+    if (!groups.length) return;
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const nm = (o) => esc((o.catalog && o.catalog !== '—' ? o.catalog + ' — ' : '') + o.commonName);
+    const wrap = document.createElement('div');
+    wrap.innerHTML = groups.map((g, i) => `
+      <div class="dup-banner" data-i="${i}">
+        <span>${g.others.map((o) => `<b>${nm(o)}</b>`).join(', ')} e <b>${nm(g.primary)}</b> parecem ser o mesmo alvo.</span>
+        <button class="btn-primary" data-act="merge">Juntar em ${esc(g.primary.catalog !== '—' ? g.primary.catalog : g.primary.commonName)}</button>
+        <button class="btn-secondary" data-act="dismiss">Não são</button>
+      </div>`).join('');
+    host.prepend(...wrap.children);
+    host.querySelectorAll('.dup-banner').forEach((el) => {
+      const g = groups[+el.dataset.i];
+      el.querySelector('[data-act="merge"]').addEventListener('click', async () => {
+        for (const o of g.others) await window.Catalog.mergeObjects(o.id, g.primary.id);
+        await refreshData();
+        kickSync();
+        route();
+      });
+      el.querySelector('[data-act="dismiss"]').addEventListener('click', () => {
+        dismissed.push(groupId(g));
+        localStorage.setItem(DUP_DISMISS_KEY, JSON.stringify(dismissed));
+        el.remove();
+      });
+    });
   }
 
   function renderObjectView(objectId) {
@@ -728,7 +768,44 @@ python3 -m http.server 8000</pre>
     const logSessionBtn = document.getElementById('btn-log-session');
     if (logSessionBtn) logSessionBtn.addEventListener('click', () => openSessionFlow(objectId));
 
+    const manageBtn = document.getElementById('btn-manage-object');
+    if (manageBtn) {
+      if (['LUA', 'SOL', 'VIA_LACTEA'].includes(obj.id)) manageBtn.remove();
+      else manageBtn.addEventListener('click', () => openManageObjectFlow(obj));
+    }
+
     maybeFetchWiki(obj);
+  }
+
+  function openManageObjectFlow(obj) {
+    const OM = window.ObjectMatch;
+    const group = OM ? OM.duplicateGroups(allObjects, photosByObject).find((g) => g.primary.id === obj.id || g.others.some((o) => o.id === obj.id)) : null;
+    const suggested = group ? [group.primary].concat(group.others).filter((o) => o.id !== obj.id) : [];
+    window.UI.openManageObject({
+      obj,
+      photoCount: (photosByObject[obj.id] || []).length,
+      objectsList: allObjects,
+      suggested,
+      onMerge: async (intoId) => { await mergeAndSync(obj.id, intoId); location.hash = '#/object/' + encodeURIComponent(intoId); route(); },
+      onDelete: async () => {
+        await window.Catalog.deleteObject(obj.id);
+        await refreshData();
+        kickSync();
+        location.hash = '#/';
+        route();
+      },
+    });
+  }
+
+  /** Junta fichas e manda as mudanças (fotos movidas + ficha apagada) pra nuvem. */
+  async function mergeAndSync(fromId, intoId) {
+    await window.Catalog.mergeObjects(fromId, intoId);
+    await refreshData();
+    kickSync();
+  }
+
+  function kickSync() {
+    if (syncReady()) triggerSync({ interactive: false }).catch(() => {});
   }
 
   async function maybeFetchWiki(obj) {
@@ -850,8 +927,12 @@ python3 -m http.server 8000</pre>
 
   function openAddObjectFlow() {
     window.UI.openAddObjectForm({
+      objectsList: allObjects,
       onSubmit: async (formData) => {
-        const created = await window.Catalog.createCustomObject(formData);
+        const cat = formData.catalog && formData.catalog !== '—' ? formData.catalog : '';
+        const name = cat && window.ObjectMatch && window.ObjectMatch.lookup(cat) ? cat : formData.commonName;
+        const { object: created, how } = await window.Catalog.resolveOrCreate({ name, type: formData.type, forceNew: formData.forceNew });
+        if (how === 'existing') alert(`Você já tem esse alvo: ${created.catalog !== '—' ? created.catalog + ' — ' : ''}${created.commonName}. Abrindo a ficha.`);
         await refreshData();
         location.hash = `#/object/${encodeURIComponent(created.id)}`;
         route();
@@ -932,23 +1013,38 @@ python3 -m http.server 8000</pre>
     if (!hint) {
       if (/\b(sun|sol|solar)\b/.test(target) || /solar/.test(filt)) hint = 'SOL';
       else if (/\b(moon|lua|luna)\b/.test(target)) hint = 'LUA';
-      else {
-        const m = target.match(/^\s*(m|ngc|ic)\s*0*(\d+)/i);
-        if (m) { const id = (m[1].toUpperCase() === 'M' ? 'M' : m[1].toUpperCase() + ' ') + m[2]; const o = allObjects.find((x) => x.id === id || x.catalog === id); if (o) hint = o.id; }
-      }
     }
     if (hint === 'SOL' && !allObjects.find((o) => o.id === 'SOL')) { await window.Catalog.createCustomObject({ id: 'SOL', commonName: 'Sol', type: 'planeta' }); await refreshData(); }
-    return handleIncomingFile(conv.file, hint, { orig, originalBlob: fitsFile });
+    return handleIncomingFile(conv.file, hint, { orig, originalBlob: fitsFile, name: fitsFile.name });
+  }
+
+  /**
+   * Adivinha o alvo de um arquivo novo: cabeçalho OBJECT do FITS, nome do arquivo do Seestar
+   * ("Stacked_210_M 8_10.0s_…") ou, por último, as coordenadas do FITS.
+   * → { hint: id de ficha existente } | { newName: nome pra ficha nova } | {}
+   */
+  function guessTarget(fileName, fits) {
+    const OM = window.ObjectMatch;
+    if (!OM) return {};
+    const objName = fits && fits.OBJECT ? String(fits.OBJECT).trim() : '';
+    if (objName) { const ex = OM.findExisting(objName, allObjects); if (ex) return { hint: ex.id }; }
+    let ref = (objName && OM.lookup(objName)) || OM.fromFileName(fileName);
+    if (!ref) { const c = OM.fitsCoords(fits); if (c) ref = OM.nearest(c.ra, c.dec); }
+    if (!ref) return {};
+    const ex = OM.findExisting(OM.label(ref), allObjects);
+    return ex ? { hint: ex.id } : { newName: OM.displayName(ref) };
   }
 
   async function handleIncomingFile(file, objectIdHint, fromFits) {
     if (!fromFits && window.FitsDecode && window.FitsDecode.isFits(file)) return handleIncomingFits(file, objectIdHint);
     const exif = fromFits ? Object.assign({}, fromFits.orig.exif) : await window.Upload.extractExif(file);
     const activeLoc = window.Locations.getActive();
+    const guess = objectIdHint ? {} : guessTarget(fromFits ? fromFits.name : file.name, fromFits && fromFits.orig && fromFits.orig.fits);
     window.UI.openUploadForm({
       file,
       exif,
-      objectIdHint,
+      objectIdHint: objectIdHint || guess.hint,
+      newNameGuess: guess.newName || '',
       objectsList: allObjects,
       defaultLocation: activeLoc && !(activeLoc.isGps && !activeLoc.nearName) ? activeLoc.name : '',
       preOrig: fromFits ? fromFits.orig : null,

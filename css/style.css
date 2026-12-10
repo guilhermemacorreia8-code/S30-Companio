@@ -1913,3 +1913,27 @@ a { color: var(--accent-ion); text-decoration: none; }
 
 }
 label.fs-check[hidden] { display: none; }
+
+/* ---------- Reconhecer alvo pelo nome / gerenciar ficha ---------- */
+.om-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.om-suggest:empty { display: none; }
+.om-chip { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border, rgba(255,255,255,.15)); background: rgba(255,255,255,.04); color: inherit; cursor: pointer; }
+.om-chip:hover { border-color: var(--accent, #8ab4ff); }
+.om-chip--mine { border-color: rgba(120, 200, 140, .5); }
+.om-status { font-size: 12px; line-height: 1.4; margin-top: 6px; opacity: .8; }
+.om-status:empty { display: none; }
+.om-status--existing { color: #8fd6a0; opacity: 1; }
+.om-status--catalog { color: var(--accent, #8ab4ff); opacity: 1; }
+.om-force { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 6px; opacity: .8; cursor: pointer; }
+.om-force[hidden] { display: none; }
+.om-sep { border: 0; border-top: 1px solid var(--border, rgba(255,255,255,.12)); margin: 18px 0 12px; }
+.btn-danger { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(255, 110, 110, .5); background: rgba(255, 80, 80, .12); color: #ff9b9b; cursor: pointer; }
+.btn-danger:disabled { opacity: .4; cursor: not-allowed; }
+.dup-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 14px; border-radius: 10px; border: 1px solid rgba(255, 200, 90, .35); background: rgba(255, 200, 90, .08); font-size: 13px; }
+.dup-banner b { font-weight: 600; }
+.dup-banner .btn-primary, .dup-banner .btn-secondary { padding: 5px 12px; font-size: 12px; width: auto; display: inline-block; margin: 0; flex: 0 0 auto; }
+.dup-banner > span { flex: 1 1 260px; }
+.om-credit { opacity: .55; font-size: 11px; }
+.form-field label.om-force { display: flex; text-transform: none; letter-spacing: normal; font-family: var(--font-body, inherit); font-size: 12px; margin: 6px 0 0; }
+.form-field label.om-force[hidden] { display: none; }
+.om-force input[type="checkbox"] { width: auto; margin: 0; }

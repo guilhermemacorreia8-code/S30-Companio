@@ -73,11 +73,14 @@ window.Upload = (function () {
     let objectId = formData.objectId;
 
     if (formData.isNewObject) {
-      const created = await window.Catalog.createCustomObject({
-        commonName: formData.newObjectName,
+      // reaproveita a ficha que já existe pro mesmo alvo; se não houver, cria completa
+      const { object } = await window.Catalog.resolveOrCreate({
+        name: formData.newObjectName,
         type: formData.newObjectType,
+        fits: formData.orig && formData.orig.fits,
+        forceNew: !!formData.forceNewObject,
       });
-      objectId = created.id;
+      objectId = object.id;
     }
 
     // TIFF não renderiza em <img>/canvas nativamente — converte pra PNG só pra exibição/análise,

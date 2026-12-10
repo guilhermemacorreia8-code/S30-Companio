@@ -67,6 +67,7 @@ window.TargetSheet = (function () {
           <div class="ts-hero__actions">
             <button class="btn-primary" id="btn-add-photo-to-object">+ Foto</button>
             <button class="btn-secondary" id="btn-log-session">+ Sessão sem foto</button>
+            <button class="btn-secondary" id="btn-manage-object" title="Juntar ou excluir esta ficha">⋯ Ficha</button>
             ${opts.canPlan ? `<button class="btn-secondary" id="btn-plan-tonight">${opts.inPlanTonight ? '★ No plano de hoje' : '☆ Pôr no plano de hoje'}</button>` : ''}
           </div>
         </div>
