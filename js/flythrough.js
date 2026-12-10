@@ -579,8 +579,13 @@ window.FlyEngine = (function () {
    */
   async function exportVideo(scene, p, opts) {
     const fmt = FORMATS[p.format] || FORMATS['9:16'];
-    const W = fmt.w; const H = fmt.h; const fps = (opts && opts.fps) || 30;
-    const frames = Math.max(2, Math.round(p.duration * fps));
+    return encodeVideo(fmt.w, fmt.h, p.duration, (ctx, W, H, t) => drawFrame(ctx, W, H, scene, p, t), opts);
+  }
+
+  /** Vídeo genérico: draw(ctx, W, H, t 0..1) desenha cada quadro. → { blob, ext, mime } */
+  async function encodeVideo(W, H, duration, draw, opts) {
+    const fps = (opts && opts.fps) || 30;
+    const frames = Math.max(2, Math.round(duration * fps));
     const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
     const ctx = canvas.getContext('2d');
     const onProgress = (opts && opts.onProgress) || (() => {});
@@ -600,7 +605,7 @@ window.FlyEngine = (function () {
       for (let i = 0; i < frames; i++) {
         if (failure) throw failure;
         if (cancelled()) { enc.close(); throw new Error('cancelado'); }
-        drawFrame(ctx, W, H, scene, p, i / (frames - 1));
+        draw(ctx, W, H, i / (frames - 1));
         const vf = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
         enc.encode(vf, { keyFrame: i % (fps * 2) === 0 });
         vf.close();
@@ -623,14 +628,14 @@ window.FlyEngine = (function () {
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     const done = new Promise((r) => { rec.onstop = r; });
-    drawFrame(ctx, W, H, scene, p, 0);
+    draw(ctx, W, H, 0);
     rec.start(250);
-    const start = performance.now(); const total = p.duration * 1000;
+    const start = performance.now(); const total = duration * 1000;
     await new Promise((resolve) => {
       function tick() {
         const el = performance.now() - start;
         if (cancelled()) { resolve(); return; }
-        drawFrame(ctx, W, H, scene, p, Math.min(1, el / total));
+        draw(ctx, W, H, Math.min(1, el / total));
         onProgress(Math.min(1, el / total));
         if (el >= total) { resolve(); return; }
         requestAnimationFrame(tick);
@@ -677,7 +682,7 @@ window.FlyEngine = (function () {
     return { neb, stars };
   }
 
-  return { computeDepth, FORMATS, DEFAULTS, PRESETS, fileToBitmap, readLayer, prepareLayers, buildScene, drawFrame, pickVanishing, exportVideo, demoLayers };
+  return { computeDepth, FORMATS, DEFAULTS, PRESETS, fileToBitmap, readLayer, prepareLayers, buildScene, drawFrame, pickVanishing, exportVideo, encodeVideo, demoLayers };
 })();
 
 /**

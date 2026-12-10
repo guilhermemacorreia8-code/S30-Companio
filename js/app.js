@@ -328,6 +328,7 @@ python3 -m http.server 8000</pre>
     else if (hash === '#/studio') id = 'btn-view-studio';
     else if (/^#\/photometry/.test(hash)) id = 'btn-view-photometry';
     else if (hash === '#/iss') id = 'btn-view-iss';
+    else if (/^#\/insta/.test(hash)) id = 'btn-view-insta';
     else if (hash === '#/landscapes' || /^#\/mw\//.test(hash)) id = 'btn-view-landscapes';
     else if (hash === '#/moon' || /^#\/lua\//.test(hash) || hash === '#/object/LUA') id = 'btn-view-moon';
     else if (hash === '#/sun' || /^#\/sol\//.test(hash) || hash === '#/object/SOL') id = 'btn-view-sun';
@@ -384,6 +385,8 @@ python3 -m http.server 8000</pre>
     if (hash === '#/studio') { window.FlyStudio.render(document.getElementById('app-root')); return; }
     if (/^#\/photometry(\/|$)/.test(hash)) { renderPhotometryView(); return; }
     if (hash === '#/iss') { window.IssView.render(document.getElementById('app-root')); return; }
+    const ig = hash.match(/^#\/insta(?:\/(.+))?$/);
+    if (ig) { window.InstaView.render(document.getElementById('app-root'), { getObjects: () => allObjects, getPhotosByObject: () => photosByObject }, ig[1] ? decodeURIComponent(ig[1]) : null); return; }
     const match = hash.match(/^#\/object\/(.+)$/);
     if (match) {
       renderObjectView(decodeURIComponent(match[1]));
@@ -887,6 +890,7 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-view-studio').addEventListener('click', () => { location.hash = '#/studio'; });
     document.getElementById('btn-view-photometry').addEventListener('click', () => { location.hash = '#/photometry'; });
     document.getElementById('btn-view-iss').addEventListener('click', () => { location.hash = '#/iss'; });
+    document.getElementById('btn-view-insta').addEventListener('click', () => { location.hash = '#/insta'; });
 
     document.getElementById('btn-backup').addEventListener('click', handleBackup);
 
