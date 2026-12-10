@@ -6,7 +6,6 @@
 window.PhotometryView = (function () {
   const P = () => window.Photometry;
   const OBSCODE_KEY = 's30-aavso-obscode';
-  const VIEW_KEY = 's30-plan-view-';
   const state = { mode: null, busy: null, log: [], pendingFiles: null, guess: null, exportAll: false, exportBands: 'TG' };
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -23,17 +22,6 @@ window.PhotometryView = (function () {
       return saved ? Object.assign({}, saved, { lat: a.lat, lon: a.lon }) : Object.assign({}, a, { gps: true });
     }
     return a;
-  }
-  function view(pl) {
-    if (!pl || pl.gps || !pl.views) return null;
-    const id = localStorage.getItem(VIEW_KEY + pl.id);
-    return pl.views.find((v) => v.id === id) || null;
-  }
-  function expHint(s) {
-    const m = s.max != null ? s.max : 8;
-    if (m < 5) return '⚠ brilhante: 2 s';
-    if (m < 7) return 'exposição 2–5 s';
-    return 'exposição 10 s';
   }
   function typeLabel(s) {
     const t = s.type || '';
@@ -134,53 +122,122 @@ window.PhotometryView = (function () {
 
   // ---------- noite ----------
 
+  const DIRS = ['Norte', 'Norte-nordeste', 'Nordeste', 'Leste-nordeste', 'Leste', 'Leste-sudeste', 'Sudeste', 'Sul-sudeste', 'Sul', 'Sul-sudoeste', 'Sudoeste', 'Oeste-sudoeste', 'Oeste', 'Oeste-noroeste', 'Noroeste', 'Norte-noroeste'];
+  const dirName = (az) => DIRS[Math.round(az / 22.5) % 16];
+  const STEP = 10 * 60e3;
+  function raTxt(ra) { const h = ra / 15; const m = (h % 1) * 60; return `${Math.floor(h)}h ${String(Math.floor(m)).padStart(2, '0')}m ${String(Math.round((m % 1) * 60)).padStart(2, '0')}s`; }
+  function decTxt(d) { const a = Math.abs(d); const m = (a % 1) * 60; return `${d < 0 ? '−' : '+'}${Math.floor(a)}° ${String(Math.floor(m)).padStart(2, '0')}′ ${String(Math.round((m % 1) * 60)).padStart(2, '0')}″`; }
+  function expSec(s) { const m = s.max != null ? s.max : 8; return m < 5 ? 2 : m < 7 ? 5 : 10; }
+
+  /** De onde dá pra ver: céu livre + os pontos (janela, sacada) do local. */
+  function options(pl, minAlt) {
+    const views = !pl || pl.gps ? [] : (pl.views || []);
+    return views.map((v) => ({ id: v.id, name: v.name, icon: /sacada/i.test(v.name) ? '🏙' : '🏠', test: (alt, az) => alt >= minAlt && window.Planner.viewContains(v, alt, az) }))
+      .concat([{ id: null, name: 'Céu livre', icon: '🌌', test: (alt) => alt >= minAlt }]);
+  }
+
+  /** Monta o roteiro de um alvo: janela de tempo, ponto de observação, direção. */
+  function planFor(s, pl, night, opts) {
+    const t0 = night.darkStart.getTime(); const t1 = night.darkEnd.getTime();
+    const pos = (t) => P().altAz(s.ra, s.dec, pl.lat, pl.lon, new Date(t));
+    const runs = (o, a, b) => { // trechos visíveis de um ponto entre a e b
+      const out = []; let cur = null;
+      for (let t = a; t <= b; t += STEP) {
+        const p = pos(t);
+        if (o.test(p.alt, p.az)) { if (!cur) { cur = [t, t]; out.push(cur); } cur[1] = t; } else cur = null;
+      }
+      return out;
+    };
+    const covered = (o, a, b) => { let n = 0; let k = 0; for (let t = a; t <= b; t += STEP) { k++; const p = pos(t); if (o.test(p.alt, p.az)) n++; } return k ? n / k : 0; };
+    const best = (o) => runs(o, t0, t1).sort((x, y) => (y[1] - y[0]) - (x[1] - x[0]))[0] || null;
+    // ponto preferido: o de casa que deixa ver por mais tempo; céu livre só se nenhum de casa servir
+    const ranked = opts.map((o) => ({ o, r: best(o) })).filter((x) => x.r);
+    if (!ranked.length) return null;
+    const home = ranked.filter((x) => x.o.id);
+    const main = (home.length ? home : ranked).sort((x, y) => (y.r[1] - y.r[0]) - (x.r[1] - x.r[0]))[0];
+
+    let start; let end; let event = null; let what;
+    const ev = P().events(s, night.darkStart, night.darkEnd).map((e) => Object.assign(e, { at: P().dateOfJd(e.jd) }));
+    if (s.kind === 'ecl') {
+      // eclipse dentro do escuro, visível de algum ponto
+      event = ev.find((e) => ranked.some((x) => covered(x.o, e.at.getTime(), e.at.getTime()) > 0)) || null;
+      if (!event) return { s, none: true, next: nextEclipse(s, pl, opts) };
+      const half = Math.min(s.period * 0.12 * 864e5, 75 * 60e3);
+      start = Math.max(t0, event.at.getTime() - half); end = Math.min(t1, event.at.getTime() + half);
+      what = 'Grave a sessão inteira: a curva tem que mostrar o brilho caindo, o fundo do eclipse e a volta.';
+    } else if (s.kind === 'puls') {
+      const r = main.r; const len = Math.min(r[1] - r[0], Math.max(2 * 3600e3, 2 * s.period * 864e5 + 15 * 60e3));
+      let tc = r[0]; let hi = -99;
+      for (let t = r[0]; t <= r[1]; t += STEP) { const a = pos(t).alt; if (a > hi) { hi = a; tc = t; } }
+      start = Math.max(r[0], Math.min(tc - len / 2, r[1] - len)); end = start + len;
+      const nc = Math.floor(len / (s.period * 864e5) + 0.05);
+      what = nc >= 1 ? `Grave sem parar: nesse tempo cabe${nc > 1 ? 'm' : ''} ${nc} ciclo${nc > 1 ? 's' : ''} completo${nc > 1 ? 's' : ''} (um a cada ${periodTxt(s.period)}).` : `Grave sem parar: dá pra pegar parte do ciclo de ${periodTxt(s.period)}.`;
+    } else {
+      const r = main.r; let tc = r[0]; let hi = -99;
+      for (let t = r[0]; t <= r[1]; t += STEP) { const a = pos(t).alt; if (a > hi) { hi = a; tc = t; } }
+      start = Math.max(r[0], Math.min(tc - 10 * 60e3, r[1] - 20 * 60e3)); end = Math.min(r[1], start + 20 * 60e3);
+      what = s.kind === 'ceph' ? 'Uns 20 minutos bastam (uma medida por noite). Repita em várias noites pra montar o ciclo.' : s.kind === 'long' ? 'Uns 20 minutos bastam. Uma medida por semana já desenha a curva.' : 'Uns 10–20 minutos: é só pra registrar o brilho de hoje e flagrar alguma mudança.';
+    }
+    const from = opts.map((o) => {
+      const c = covered(o, start, end);
+      const rr = runs(o, start, end);
+      return { o, c, txt: c >= 0.95 ? 'dá a sessão toda' : c > 0 ? `só ${rr.map((x) => hm(new Date(x[0])) + '–' + hm(new Date(x[1]))).join(', ')}` : (pos((start + end) / 2).alt < 30 ? 'baixa demais' : 'fora do que se vê daí') };
+    });
+    const pick = from.filter((x) => x.o.id && x.c >= 0.95)[0] || from.filter((x) => x.c >= 0.95)[0] || from.slice().sort((a, b2) => b2.c - a.c)[0];
+    return { s, start: new Date(start), end: new Date(end), event, what, from, pick, p0: pos(start), p1: pos(end), pm: pos((start + end) / 2), exp: expSec(s), hours: (main.r[1] - main.r[0]) / 36e5 };
+  }
+
+  function nextEclipse(s, pl, opts) {
+    for (let dd = 1; dd <= 20; dd++) {
+      const nn = window.Planner.computeNight(new Date(Date.now() + dd * 864e5), pl.lat, pl.lon);
+      if (nn.error) continue;
+      for (const e of P().events(s, nn.darkStart, nn.darkEnd)) {
+        const at = P().dateOfJd(e.jd); const p = P().altAz(s.ra, s.dec, pl.lat, pl.lon, at);
+        const o = opts.find((x) => x.test(p.alt, p.az));
+        if (o) return { at, o };
+      }
+    }
+    return null;
+  }
+
   function tonight() {
     const pl = place();
     if (!pl || !window.Planner || !window.Planner.isReady()) return { pl, list: [], note: pl ? 'A biblioteca de astronomia ainda não carregou.' : 'Escolha um local no Plano da noite pra ver os horários.' };
     const night = window.Planner.computeNight(new Date(), pl.lat, pl.lon);
     if (night.error) return { pl, list: [], note: night.error };
-    const vw = view(pl);
     const minAlt = Math.max(Number(localStorage.getItem('s30-plan-minalt')) || 30, 20);
-    const t0 = night.darkStart; const t1 = night.darkEnd;
-    const ok = (s, d) => {
-      const { alt, az } = P().altAz(s.ra, s.dec, pl.lat, pl.lon, d);
-      return alt >= minAlt && (!vw || window.Planner.viewContains(vw, alt, az)) ? alt : null;
-    };
-    const list = [];
-    P().allStars().forEach((s) => {
-      let hours = 0; let best = null;
-      for (let t = t0.getTime(); t <= t1.getTime(); t += 15 * 60e3) {
-        const a = ok(s, new Date(t));
-        if (a != null) { hours += 0.25; if (!best || a > best.alt) best = { alt: a, at: new Date(t) }; }
-      }
-      if (!hours) return;
-      const ev = P().events(s, t0, t1).map((e) => Object.assign(e, { at: P().dateOfJd(e.jd) })).map((e) => Object.assign(e, { alt: ok(s, e.at) })).filter((e) => e.alt != null);
-      let next = null;
-      if (s.kind === 'ecl' && !ev.length) {
-        // próximo mínimo que cai no escuro e no seu setor de céu
-        for (let dd = 1; dd <= 20 && !next; dd++) {
-          const day = new Date(Date.now() + dd * 864e5);
-          const nn = window.Planner.computeNight(day, pl.lat, pl.lon);
-          if (nn.error) continue;
-          const e = P().events(s, nn.darkStart, nn.darkEnd).map((x) => ({ at: P().dateOfJd(x.jd) })).find((x) => ok(s, x.at) != null);
-          if (e) next = e;
-        }
-      }
-      list.push({ s, hours, best, ev, next });
-    });
-    const rank = (x) => (x.ev.length && x.s.kind !== 'puls' ? 100 : 0) + (x.s.kind === 'puls' ? 60 : 0) + x.hours;
+    const opts = options(pl, minAlt);
+    const list = P().allStars().map((s) => planFor(s, pl, night, opts)).filter(Boolean);
+    const rank = (x) => (x.none ? -100 : 0) + (x.event ? 100 : 0) + (x.s.kind === 'puls' ? 60 : 0) + (x.pick && x.pick.o.id ? 20 : 0) + (x.hours || 0);
     list.sort((a, b) => rank(b) - rank(a));
-    return { pl, list, night, vw, minAlt };
+    return { pl, list, night, minAlt, opts };
   }
 
-  function eventTxt(x) {
+  function planHtml(x) {
     const s = x.s;
-    if (s.kind === 'ecl' && !x.ev.length) return 'sem eclipse no escuro hoje' + (x.next ? ' · <b>próximo mínimo visível: ' + x.next.at.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }) + ' às ' + hm(x.next.at) + '</b>' : '');
-    if (s.kind === 'ecl' && x.ev.length) return x.ev.slice(0, 2).map((e) => `<b>${esc(e.what)} às ${hm(e.at)}</b> (alt ${Math.round(e.alt)}°)`).join(' · ') + ' — comece ~1h antes';
-    if (s.kind === 'puls') return `ciclo de ${periodTxt(s.period)}: ${Math.floor(x.hours / (s.period * 24))} ciclo(s) visíveis${x.ev.length ? ' · máximo às ' + hm(x.ev[0].at) : ''}`;
-    if (s.kind === 'ceph') { const ph = P().phaseAt(s, P().jdOf(x.best.at)); return `fase ${fmt(ph, 2)} do ciclo de ${periodTxt(s.period)}${x.ev.length ? ' · <b>máximo às ' + hm(x.ev[0].at) + '</b>' : ''} · 1 medida por noite basta`; }
-    if (s.kind === 'long') return 'uma medida por semana basta' + (s.period ? ` · ciclo de ${periodTxt(s.period)}` : '');
-    return 'vigiar: uma medida por noite';
+    if (x.none) {
+      return `<div class="ph-plan ph-plan--none">Hoje não tem eclipse no escuro.${x.next ? ` Próximo dá pra ver <b>${x.next.at.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' })} às ${hm(x.next.at)}</b> ${x.next.o.id ? 'da ' + esc(x.next.o.name) : 'com céu livre'}.` : ''}</div>`;
+    }
+    const dur = Math.round((x.end - x.start) / 60e3);
+    const durTxt = dur >= 60 ? Math.floor(dur / 60) + 'h' + (dur % 60 ? String(dur % 60).padStart(2, '0') : '') : dur + ' min';
+    const rise = x.p1.alt - x.p0.alt;
+    const dirTxt = dirName(x.pm.az) === dirName(x.p0.az) && dirName(x.pm.az) === dirName(x.p1.az)
+      ? `<b>${dirName(x.pm.az)}</b>, ${Math.round(x.p0.alt)}° de altura${Math.abs(rise) >= 5 ? (rise > 0 ? ' → sobe até ' : ' → desce até ') + Math.round(x.p1.alt) + '°' : ''}`
+      : `começa a <b>${dirName(x.p0.az)}</b> (${Math.round(x.p0.alt)}°) e vai pra <b>${dirName(x.p1.az)}</b> (${Math.round(x.p1.alt)}°)`;
+    const homeAny = x.from.some((f) => f.o.id && f.c > 0); const hasHome = x.from.some((f) => f.o.id);
+    const fromHtml = hasHome && !homeAny ? `<span class="ph-from is-ok is-pick">✓ 🌌 Céu livre</span><span class="ph-plan__sub">De casa não dá: fica a ${dirName(x.pm.az)}, ${Math.round(x.pm.alt)}° de altura, fora da janela e da sacada.</span>` : x.from.filter((f) => f.o.id || !x.from.some((g) => g.o.id && g.c >= 0.95)).map((f) => `<span class="ph-from ${f.c >= 0.95 ? 'is-ok' : f.c > 0 ? 'is-part' : 'is-no'} ${f === x.pick ? 'is-pick' : ''}">${f.c >= 0.95 ? '✓' : f.c > 0 ? '◐' : '✗'} ${f.o.icon} ${esc(f.o.name)} <i>${esc(f.txt)}</i></span>`).join('');
+    return `
+      <div class="ph-plan">
+        <div class="ph-plan__row"><span class="ph-plan__k">🕘 Quando</span><span><b>${hm(x.start)} → ${hm(x.end)}</b> (${durTxt})${x.event ? ` · ${esc(x.event.what)} às <b>${hm(x.event.at)}</b>` : ''}<br><span class="ph-plan__sub">${esc(x.what)}</span></span></div>
+        <div class="ph-plan__row"><span class="ph-plan__k">📍 De onde</span><span class="ph-from-list">${fromHtml}</span></div>
+        <div class="ph-plan__row"><span class="ph-plan__k">🧭 Apontar</span><span>${dirTxt}</span></div>
+        <div class="ph-plan__row"><span class="ph-plan__k">📱 No Seestar</span><span>
+          <ol class="ph-steps">
+            <li>Busque <b>${esc(s.name)}</b>. Se não achar, entre as coordenadas: AR <b>${raTxt(s.ra)}</b> · Dec <b>${decTxt(s.dec)}</b>.</li>
+            <li>Modo <b>Photometry</b>, exposição <b>${x.exp} s</b>${x.exp === 2 ? ' (estrela brilhante: não deixe saturar)' : ''}, <b>filtro LP desligado</b>, salvar quadros FITS ligado.</li>
+            <li>Toque na estrela no centro da tela → <b>Start Logging</b>${dur > 30 ? ' e deixe gravando até ' + hm(x.end) : ''}. No fim, exporte o CSV e importe aqui.</li>
+          </ol></span></div>
+      </div>`;
   }
 
   // ---------- telas ----------
@@ -222,14 +279,43 @@ window.PhotometryView = (function () {
       </div>`;
   }
 
+  function cardHtml(x) {
+    return `
+      <div class="ph-target ${x.none ? 'is-none' : ''}" data-ph-open="${esc(x.s.name)}">
+        <div class="ph-target__main">
+          <div class="ph-target__name">${esc(x.s.name)} <span class="pv-muted">${esc(typeLabel(x.s))} · mag ${fmt(x.s.max, 1)}–${fmt(x.s.min, 1)}</span></div>
+          ${planHtml(x)}
+          ${x.none ? '' : (x.s.why ? `<div class="ph-target__why">${esc(x.s.why)}</div>` : '')}
+          ${x.none ? '' : infoHtml(x.s)}
+        </div>
+      </div>`;
+  }
+  function byKindHtml(items) {
+    const g = {};
+    items.forEach((x) => { (g[x.s.kind] = g[x.s.kind] || []).push(x); });
+    return Object.keys(P().KIND_LABEL).filter((k) => g[k]).map((k) => `<div class="ph-group">${P().KIND_LABEL[k]}</div>${g[k].map(cardHtml).join('')}`).join('');
+  }
+  function listSections(tn) {
+    if (!tn.list.length) return '';
+    const live = tn.list.filter((x) => !x.none); const none = tn.list.filter((x) => x.none);
+    const hasHome = (tn.opts || []).some((o) => o.id);
+    const home = hasHome ? live.filter((x) => x.pick && x.pick.o.id && x.pick.c > 0) : [];
+    const away = live.filter((x) => !home.includes(x));
+    const noneHtml = none.length ? `<details class="ph-more"><summary>Eclipsantes sem eclipse hoje (${none.length})</summary>${none.map(cardHtml).join('')}</details>` : '';
+    if (!hasHome) return byKindHtml(live) + noneHtml;
+    return `
+      <div class="ph-section">🏠 Dá pra fazer de casa hoje</div>
+      ${home.length ? byKindHtml(home) : '<p class="panel__note">Hoje nenhum alvo da lista passa pela janela ou pela sacada no escuro (elas olham pro Norte, de 330° a 52°). Veja abaixo o que dá com céu livre.</p>'}
+      ${away.length ? `<details class="ph-more" ${home.length ? '' : 'open'}><summary>🌌 Só com céu livre — fora de casa (${away.length})</summary>${byKindHtml(away)}</details>` : ''}
+      ${noneHtml}`;
+  }
+
   function render(root, ctx) {
     state.root = root; state.ctx = ctx;
     const m = (location.hash || '').match(/^#\/photometry\/(.+)$/);
     if (m) return renderStar(root, decodeURIComponent(m[1]));
     const tn = tonight();
     const mine = myStars();
-    const byKind = {};
-    tn.list.forEach((x) => { (byKind[x.s.kind] = byKind[x.s.kind] || []).push(x); });
     root.innerHTML = shell(`
       <h1 class="detail-title__name" style="margin-bottom:6px;">📈 Fotometria</h1>
       <p class="ph-lead">Medir o brilho de estrelas variáveis ao longo do tempo: curvas de luz pro seu acervo e pro Instagram, e dados de verdade pra AAVSO.</p>
@@ -253,21 +339,10 @@ window.PhotometryView = (function () {
           </div>
         </div>` : ''}
       <div class="panel">
-        <div class="panel__title">Alvos desta noite <span class="pv-muted">· acima de ${tn.minAlt || 30}°${tn.vw ? ' · pela ' + esc(tn.vw.name) : ''}${tn.night ? ' · escuro ' + hm(tn.night.darkStart) + '–' + hm(tn.night.darkEnd) : ''}</span></div>
+        <div class="panel__title">Alvos desta noite <span class="pv-muted">· acima de ${tn.minAlt || 30}°${tn.night ? ' · escuro ' + hm(tn.night.darkStart) + '–' + hm(tn.night.darkEnd) : ''}</span></div>
         ${tn.note ? `<p class="panel__note">${esc(tn.note)}</p>` : ''}
-        ${!tn.note && !tn.list.length ? '<p class="panel__note">Nenhum alvo da lista fica visível hoje no seu setor de céu.</p>' : ''}
-        ${Object.keys(P().KIND_LABEL).filter((k) => byKind[k]).map((k) => `
-          <div class="ph-group">${P().KIND_LABEL[k]}</div>
-          ${byKind[k].map((x) => `
-            <div class="ph-target" data-ph-open="${esc(x.s.name)}">
-              <div class="ph-target__main">
-                <div class="ph-target__name">${esc(x.s.name)} <span class="pv-muted">${esc(typeLabel(x.s))} · mag ${fmt(x.s.max, 1)}–${fmt(x.s.min, 1)}</span></div>
-                <div class="ph-target__ev">${eventTxt(x)}</div>
-                ${x.s.why ? `<div class="ph-target__why">${esc(x.s.why)}</div>` : ''}
-                ${infoHtml(x.s)}
-              </div>
-              <div class="ph-target__side"><span>${fmt(x.hours, 1)} h visível</span><span>${expHint(x.s)}</span></div>
-            </div>`).join('')}`).join('')}
+        ${!tn.note && !tn.list.length ? '<p class="panel__note">Nenhum alvo da lista fica visível hoje, nem da janela, nem da sacada, nem com céu livre.</p>' : ''}
+        ${listSections(tn)}
       </div>
       <div class="panel ph-guide">
         <div class="panel__title">Como medir com o S30</div>
