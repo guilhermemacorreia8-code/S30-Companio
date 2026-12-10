@@ -25,12 +25,12 @@ window.FlyEngine = (function () {
     '16:9': { w: 1920, h: 1080, label: 'Paisagem 16:9' },
   };
 
-  const DEFAULTS = { starCount: 3000, starBoost: 50, duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
+  const DEFAULTS = { starCount: 3000, starBoost: 50, depth: 0.45, duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
 
   const PRESETS = {
-    suave: { label: 'Deriva suave', duration: 12, speed: 0.25, rotation: 5, zoom: 1.15, near: 0.35, trail: 0.1 },
-    mergulho: { label: 'Mergulho', duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3 },
-    hiper: { label: 'Hiperespaço', duration: 8, speed: 0.95, rotation: 18, zoom: 1.45, near: 0.8, trail: 0.85 },
+    suave: { label: 'Deriva suave', depth: 0.3, duration: 12, speed: 0.25, rotation: 5, zoom: 1.15, near: 0.35, trail: 0.1 },
+    mergulho: { label: 'Mergulho', depth: 0.45, duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3 },
+    hiper: { label: 'Hiperespaço', depth: 0.65, duration: 8, speed: 0.95, rotation: 18, zoom: 1.45, near: 0.8, trail: 0.85 },
   };
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -268,6 +268,126 @@ window.FlyEngine = (function () {
     return { stars, atlas, residual, threshold: thr, found: stars.length + extra.length };
   }
 
+  // ---------- profundidade da nebulosa (2.5D) ----------
+
+  /** Desfoque rápido (3 passadas de caixa ≈ gaussiano), separável. */
+  function blur(src, w, h, r) {
+    r = Math.max(1, Math.round(r));
+    let a = Float32Array.from(src); let b = new Float32Array(src.length);
+    const pass = (inp, out, horiz) => {
+      const n = horiz ? w : h; const m = horiz ? h : w; const st = horiz ? 1 : w; const lineSt = horiz ? w : 1;
+      const norm = 1 / (2 * r + 1);
+      for (let l = 0; l < m; l++) {
+        const base = l * lineSt; let acc = 0;
+        for (let k = -r; k <= r; k++) acc += inp[base + clamp(k, 0, n - 1) * st];
+        for (let i = 0; i < n; i++) {
+          out[base + i * st] = acc * norm;
+          acc += inp[base + Math.min(n - 1, i + r + 1) * st] - inp[base + Math.max(0, i - r) * st];
+        }
+      }
+    };
+    for (let it = 0; it < 3; it++) { pass(a, b, true); pass(b, a, false); }
+    return a;
+  }
+  const pctOf = (arr, q) => { const step = Math.max(1, Math.floor(arr.length / 60000)); const s = []; for (let i = 0; i < arr.length; i += step) s.push(arr[i]); s.sort((x, y) => x - y); return s[Math.floor(q * (s.length - 1))]; };
+  const smooth = (e0, e1, x) => { const t = clamp((x - e0) / Math.max(1e-9, e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+
+  /**
+   * Mapa de "proximidade" (1 = perto da câmera, 0 = longe) a partir da nebulosa sem estrelas:
+   * - céu vazio → fundo (longe);
+   * - gás brilhante → meio; o miolo mais claro fica um pouco mais atrás que as bordas do gás;
+   * - poeira escura recortada contra o gás claro → frente.
+   * A poeira é medida em RELAÇÃO ao entorno (várias escalas), não pelo brilho absoluto,
+   * então o céu escuro não vira "poeira".
+   */
+  function computeDepth(nebCanvas, opts) {
+    const o = Object.assign({ invert: false }, opts || {});
+    const k = Math.min(1, 1024 / Math.max(nebCanvas.width, nebCanvas.height));
+    const w = Math.max(8, Math.round(nebCanvas.width * k)); const h = Math.max(8, Math.round(nebCanvas.height * k));
+    const c = toCanvas(nebCanvas, w, h);
+    const px = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const N = w * h; const L = new Float32Array(N);
+    for (let i = 0, j = 0; i < N; i++, j += 4) L[i] = (0.3 * px[j] + 0.55 * px[j + 1] + 0.15 * px[j + 2]) / 255;
+    const S = w / 1024; // escalas proporcionais ao tamanho
+    const fine = blur(L, w, h, 1.5 * S + 1);
+    const small = blur(L, w, h, 6 * S);
+    const mid = blur(L, w, h, 18 * S);
+    const big = blur(L, w, h, 70 * S);
+    const sky = pctOf(big, 0.03); const top = pctOf(big, 0.998);
+    const fSky = pctOf(fine, 0.03); const fTop = pctOf(fine, 0.997);
+    const span = Math.max(0.02, top - sky);
+    const near = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      // há nebulosa aqui? (escala grande, transição longa pra não criar "anel" na borda)
+      const gas = smooth(sky + 0.05 * span, sky + 0.6 * span, big[i]);
+      const bright = smooth(fSky, fTop, fine[i]);
+      // poeira: mais escuro que o entorno, em duas escalas (faixas largas e filamentos finos),
+      // medido contra o brilho típico do gás (denominador com piso → borda fraca não vira poeira)
+      const den = Math.max(0.35 * span, mid[i] - sky);
+      const lane = smooth(0.06, 0.45, (mid[i] - fine[i]) / den);
+      const fil = smooth(0.05, 0.35, (small[i] - fine[i]) / Math.max(0.25 * span, small[i] - sky));
+      const rift = smooth(0.08, 0.5, (big[i] - small[i]) / Math.max(0.35 * span, big[i] - sky)); // faixas largas entre os braços
+      const dust = gas * Math.max(lane, 0.7 * fil, 0.85 * rift);
+      let v = gas * (0.4 + 0.2 * (1 - bright));   // gás: claro = mais atrás
+      v += dust * (0.92 - v);                     // poeira: vem pra frente
+      near[i] = o.invert ? gas * (0.3 + 0.6 * bright) : v;
+    }
+    const d = blur(near, w, h, 1.5 * S + 1); // tira o ruído sem perder a forma dos braços
+    // visualização: claro = perto
+    const vis = document.createElement('canvas'); vis.width = w; vis.height = h;
+    const vg = vis.getContext('2d'); const img = vg.createImageData(w, h);
+    for (let i = 0, j = 0; i < N; i++, j += 4) { const v = clamp(d[i], 0, 1) * 255; img.data[j] = v; img.data[j + 1] = v; img.data[j + 2] = v; img.data[j + 3] = 255; }
+    vg.putImageData(img, 0, 0);
+    return { w, h, data: d, canvas: vis };
+  }
+
+  /**
+   * Paralaxe 2.5D da nebulosa (WebGL): cada ponto se afasta do ponto de fuga conforme a
+   * proximidade do mapa — a poeira da frente abre mais rápido que o gás de trás.
+   * Saída num canvas do tamanho da nebulosa, desenhado no lugar dela pelo drawFrame.
+   * Sem WebGL → null (a nebulosa fica plana, como antes).
+   */
+  function createWarp(nebCanvas, depth) {
+    const cv = document.createElement('canvas'); cv.width = nebCanvas.width; cv.height = nebCanvas.height;
+    const gl = cv.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: false });
+    if (!gl) return null;
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 a;varying vec2 uv;void main(){uv=a*0.5+0.5;gl_Position=vec4(a,0.,1.);}'));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, [
+      'precision highp float;varying vec2 uv;uniform sampler2D img;uniform sampler2D dep;uniform vec2 V;uniform float A;',
+      // inverte q = V + (p-V)*(1+A*n(p)) por ponto fixo (o mapa é suave, converge rápido)
+      'void main(){vec2 p=uv;for(int i=0;i<5;i++){float n=texture2D(dep,p).r;p=V+(uv-V)/(1.0+A*n);}',
+      'gl_FragColor=vec4(texture2D(img,clamp(p,0.0,1.0)).rgb,1.0);}',
+    ].join('')));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+    gl.useProgram(prog);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    const tex = (unit, src) => {
+      const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    };
+    tex(0, nebCanvas); tex(1, depth.canvas);
+    gl.uniform1i(gl.getUniformLocation(prog, 'img'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'dep'), 1);
+    const uV = gl.getUniformLocation(prog, 'V'); const uA = gl.getUniformLocation(prog, 'A');
+    gl.viewport(0, 0, cv.width, cv.height);
+    return {
+      canvas: cv,
+      /** vx, vy: ponto de fuga (0..1, y pra baixo); amount: expansão extra do que está mais perto. */
+      render(vx, vy, amount) {
+        gl.uniform2f(uV, vx, 1 - vy); gl.uniform1f(uA, amount);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return cv;
+      },
+    };
+  }
+
   /** Monta a cena a partir das duas imagens (bitmaps ou canvases). */
   function buildScene(nebSrc, starsSrc, maxStars) {
     const neb = toCanvas(nebSrc);
@@ -275,7 +395,10 @@ window.FlyEngine = (function () {
     const aspectDiff = Math.abs(sw / sh - neb.width / neb.height) / (neb.width / neb.height);
     const starsC = toCanvas(starsSrc, neb.width, neb.height);
     const a = analyzeStars(starsC, maxStars || (isSmallDevice() ? 1500 : 3000));
-    return { neb, residual: a.residual, atlas: a.atlas, stars: a.stars, found: a.found, w: neb.width, h: neb.height, aspectWarning: aspectDiff > 0.03 };
+    const depth = computeDepth(neb);
+    let warp = null;
+    try { warp = createWarp(neb, depth); } catch (e) { console.warn('[Estúdio] paralaxe indisponível:', e); }
+    return { neb, depth, warp, residual: a.residual, atlas: a.atlas, stars: a.stars, found: a.found, w: neb.width, h: neb.height, aspectWarning: aspectDiff > 0.03 };
   }
 
   // ---------- desenho de um quadro ----------
@@ -325,7 +448,11 @@ window.FlyEngine = (function () {
     const V = G.V;
 
     ctx.save(); ctx.translate(V[0], V[1]); ctx.scale(sNeb, sNeb); ctx.translate(-V[0], -V[1]);
-    ctx.drawImage(scene.neb, 0, 0); ctx.restore();
+    if (p.showDepth && scene.depth) { ctx.drawImage(scene.depth.canvas, 0, 0, scene.w, scene.h); ctx.restore(); ctx.setTransform(1, 0, 0, 1, 0, 0); return; }
+    // paralaxe: cresce com o voo (no começo a imagem é exatamente a sua foto)
+    const amount = (p.depth || 0) * 0.22 * e;
+    const nebImg = scene.warp && amount > 0.0005 ? scene.warp.render(p.vx, p.vy, amount) : scene.neb;
+    ctx.drawImage(nebImg, 0, 0); ctx.restore();
 
     ctx.globalCompositeOperation = 'lighter';
     ctx.save(); ctx.translate(V[0], V[1]); ctx.scale(sRes, sRes); ctx.translate(-V[0], -V[1]);
@@ -506,7 +633,7 @@ window.FlyEngine = (function () {
     return { neb, stars };
   }
 
-  return { FORMATS, DEFAULTS, PRESETS, fileToBitmap, readLayer, prepareLayers, buildScene, drawFrame, pickVanishing, exportVideo, demoLayers };
+  return { computeDepth, FORMATS, DEFAULTS, PRESETS, fileToBitmap, readLayer, prepareLayers, buildScene, drawFrame, pickVanishing, exportVideo, demoLayers };
 })();
 
 /**
@@ -521,12 +648,14 @@ window.FlyStudio = (function () {
   let layers = { neb: null, stars: null, nebName: '', starsName: '' };
 
   const save = () => { try { localStorage.setItem(STORE, JSON.stringify(params)); } catch (e) { /* sem storage */ } };
+  params.showDepth = false; // visualização do mapa nunca começa ligada
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   const SLIDERS = [
     { k: 'duration', label: 'Duração', min: 5, max: 20, step: 1, fmt: (v) => `${v} s`, to: (v) => v, from: (v) => v },
     { k: 'speed', label: 'Velocidade de travessia', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
     { k: 'rotation', label: 'Rotação', min: -30, max: 30, step: 1, fmt: (v) => `${v > 0 ? '+' : ''}${v}°`, to: (v) => v, from: (v) => v },
+    { k: 'depth', label: 'Profundidade da nebulosa (paralaxe)', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round((v || 0) * 100) },
     { k: 'zoom', label: 'Aproximação da nebulosa', min: 100, max: 160, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
     { k: 'near', label: 'Estrelas perto da câmera', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
     { k: 'trail', label: 'Rastro de movimento', min: 0, max: 100, step: 1, fmt: (v) => `${v}%`, to: (v) => v / 100, from: (v) => Math.round(v * 100) },
@@ -584,6 +713,7 @@ window.FlyStudio = (function () {
                 <input type="range" min="0" max="100" step="1" value="${params.starBoost}" id="fs-starBoost" />
               </label>
               <div class="fs-hint" id="fs-stars-hint"></div>
+              <label class="fs-check"><input type="checkbox" id="fs-showDepth" /> Ver mapa de profundidade da nebulosa <small>(claro = perto, escuro = longe)</small></label>
             </section>
 
             <section class="fs-sec">
@@ -717,6 +847,7 @@ window.FlyStudio = (function () {
     }));
 
     $('#fs-stretch').addEventListener('change', (e) => { layers.stretch = e.target.checked; rebuild(); });
+    $('#fs-showDepth').addEventListener('change', (e) => { params.showDepth = e.target.checked; }); // só visualização, não salva
     [['starCount', (v) => v.toLocaleString('pt-BR')], ['starBoost', (v) => v + '%']].forEach(([k, fmt]) => {
       const inp = $('#fs-' + k);
       inp.addEventListener('input', () => { $('#fs-out-' + k).textContent = fmt(Number(inp.value)); });
@@ -780,7 +911,7 @@ window.FlyStudio = (function () {
       const bar = $('#fs-bar'); const ptxt = $('#fs-ptxt');
       const t0 = performance.now();
       try {
-        const out = await E.exportVideo(scene, Object.assign({}, params), {
+        const out = await E.exportVideo(scene, Object.assign({}, params, { showDepth: false }), {
           fps: 30,
           isCancelled: () => cancelExport,
           onProgress: (f) => { bar.style.width = (f * 100).toFixed(1) + '%'; ptxt.textContent = `Gerando… ${Math.round(f * 100)}%`; },
