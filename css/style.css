@@ -1628,7 +1628,9 @@ a { color: var(--accent-ion); text-decoration: none; }
 .mw-picker__near { margin: 8px 0; }
 .mw-picker__near button { width: 100%; }
 .mw-picker__elev { font-family: var(--font-mono); font-size: 11px; color: var(--ink-dim); margin-bottom: 8px; }
-.leaflet-container { font-family: var(--font-body); }
+/* isolation: as camadas internas do Leaflet (z-index 400–1000) ficam presas dentro do mapa
+   e não passam por cima de janelas como o formulário de "Nova foto" (z-index 100) */
+.leaflet-container { font-family: var(--font-body); isolation: isolate; z-index: 0; }
 .leaflet-control-layers { font-size: 12px; }
 
 @media (max-width: 760px) {
@@ -1910,3 +1912,4 @@ a { color: var(--accent-ion); text-decoration: none; }
   .fs-stage { position: static; }
 
 }
+label.fs-check[hidden] { display: none; }

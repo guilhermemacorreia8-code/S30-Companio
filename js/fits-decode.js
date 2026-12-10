@@ -63,6 +63,60 @@ window.FitsDecode = (function () {
     return { planes: [R, G, B], w: W, h: H };
   }
 
+  /**
+   * Só lê os dados (sem esticar): → { planes, w, h, color, head, flip, nominalMax }.
+   * nominalMax = o "branco" do formato (1 em ponto flutuante, 65535 em 16 bits…).
+   */
+  async function readData(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const { head, dataStart } = parseHeader(bytes);
+    const bitpix = head.BITPIX; const naxis = head.NAXIS;
+    let w = head.NAXIS1; let h = head.NAXIS2; const n3 = naxis >= 3 ? head.NAXIS3 : 1;
+    if (!(naxis >= 2) || !w || !h) throw new Error('Este FITS não tem uma imagem 2D.');
+    const dv = new DataView(buf);
+    const bz = typeof head.BZERO === 'number' ? head.BZERO : 0;
+    const bs = typeof head.BSCALE === 'number' ? head.BSCALE : 1;
+    const plane = w * h; const pbytes = plane * Math.abs(bitpix) / 8;
+    if (dataStart + pbytes * Math.min(n3, 3) > buf.byteLength) throw new Error('Arquivo FITS cortado (menor que o tamanho declarado).');
+    let planes;
+    if (n3 >= 3) planes = [0, 1, 2].map((k) => readPlane(dv, dataStart + k * pbytes, plane, bitpix, bz, bs));
+    else {
+      const mono = readPlane(dv, dataStart, plane, bitpix, bz, bs);
+      if (head.BAYERPAT && /^[RGB]{4}$/i.test(String(head.BAYERPAT).trim())) { const d = debayer(mono, w, h, head.BAYERPAT); planes = d.planes; w = d.w; h = d.h; } else planes = [mono];
+    }
+    let nominalMax;
+    if (bitpix < 0) {
+      const s = sample(planes[0], Math.max(1, Math.floor((w * h) / 100000)));
+      const top = pct(s, 0.9999);
+      nominalMax = top <= 1.5 ? 1 : top; // Siril salva 0..1; outros programas podem não normalizar
+    } else if (bitpix === 8) nominalMax = 255;
+    else if (bitpix === 16) nominalMax = bz >= 32768 ? 65535 : 32767;
+    else nominalMax = pct(sample(planes[0], Math.max(1, Math.floor((w * h) / 100000))), 0.9999) || 1;
+    const flip = String(head.ROWORDER || '').toUpperCase().trim() !== 'TOP-DOWN';
+    return { planes, w, h, color: planes.length === 3, head, flip, nominalMax };
+  }
+
+  /** Dados → canvas, com uma função 0..1 por canal (maps[k](valor bruto)). */
+  function render(raw, maps) {
+    const { planes, w, h, color, flip } = raw;
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d');
+    const img = ctx.createImageData(w, h); const d = img.data;
+    for (let y = 0; y < h; y++) {
+      const sy = flip ? h - 1 - y : y;
+      for (let x = 0; x < w; x++) {
+        const si = sy * w + x; const o = (y * w + x) * 4;
+        if (color) {
+          d[o] = maps[0](planes[0][si]) * 255; d[o + 1] = maps[1](planes[1][si]) * 255; d[o + 2] = maps[2](planes[2][si]) * 255;
+        } else { const v = maps[0](planes[0][si]) * 255; d[o] = v; d[o + 1] = v; d[o + 2] = v; }
+        d[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return cv;
+  }
+
   /** → { canvas, head, mode: 'claro'|'profundo', color } */
   async function decode(file) {
     const buf = await file.arrayBuffer();
@@ -136,5 +190,5 @@ window.FitsDecode = (function () {
     return { file: new File([blob], name, { type: 'image/jpeg' }), info: r };
   }
 
-  return { isFits, decode, toImageFile };
+  return { isFits, decode, toImageFile, readData, render, sample, pct };
 })();

@@ -61,6 +61,63 @@ window.FlyEngine = (function () {
     return c;
   }
 
+  // ---------- FITS (Siril) ----------
+
+  /** Lê um arquivo como FITS bruto ({ fits }) ou como imagem comum (bitmap). */
+  async function readLayer(file) {
+    if (window.FitsDecode && window.FitsDecode.isFits(file)) return { fits: await window.FitsDecode.readData(file) };
+    return fileToBitmap(file);
+  }
+
+  function stfParams(P, nominal) {
+    const F = window.FitsDecode;
+    const s = F.sample(P, Math.max(1, Math.floor(P.length / 200000))).map((v) => v / nominal);
+    const m0 = F.pct(s, 0.5);
+    let mad = F.pct(s.map((v) => Math.abs(v - m0)).sort((a, b) => a - b), 0.5) * 1.4826;
+    // fundo sem ruído (raro, ex.: preto aplicado no Siril): estima a dispersão pelos quartis, senão o esticamento vai ao infinito
+    if (mad < 1e-5) mad = Math.max((F.pct(s, 0.75) - F.pct(s, 0.25)) / 1.35, m0 * 0.25, 1e-4);
+    const c0 = Math.max(F.pct(s, 0), m0 - 2.8 * mad);
+    const x0 = clamp((m0 - c0) / Math.max(1e-9, 1 - c0), 1e-3, 0.999);
+    const t = 0.22;
+    return { c0, m: (x0 * (1 - t)) / (x0 - 2 * t * x0 + t) };
+  }
+
+  /**
+   * Converte camadas FITS em canvas com UM esticamento em comum (definido pela nebulosa),
+   * pra estrelas e nebulosa continuarem combinando. Já esticadas (o normal depois do
+   * StarNet no Siril) → mostra como estão; ainda lineares → curva STF da nebulosa nas duas.
+   */
+  function prepareLayers(neb, stars, force) {
+    const isF = (x) => x && x.fits;
+    if (!isF(neb) && !isF(stars)) return { neb, stars, note: '', fits: false };
+    const F = window.FitsDecode;
+    const ref = isF(neb) ? neb.fits : null;
+    let stf = null;
+    if (ref) {
+      const lum = ref.planes[ref.color ? 1 : 0];
+      const smp = F.sample(lum, Math.max(1, Math.floor(lum.length / 200000)));
+      const med = F.pct(smp, 0.5) / ref.nominalMax; const top = F.pct(smp, 0.999) / ref.nominalMax;
+      // linear: fundo escuro E nem a parte mais clara da nebulosa chega perto do branco
+      const looksLinear = med < 0.04 && top < 0.4;
+      if (force === true || (force == null && looksLinear)) stf = ref.planes.map((P) => stfParams(P, ref.nominalMax));
+    }
+    const toCanvasF = (raw) => F.render(raw, raw.planes.map((P, k) => {
+      const nm = raw.nominalMax;
+      if (!stf) return (v) => clamp(v / nm, 0, 1);
+      const q = stf[Math.min(k, stf.length - 1)];
+      return (v) => {
+        const x = clamp((v / nm - q.c0) / Math.max(1e-9, 1 - q.c0), 0, 1);
+        return x === 0 ? 0 : ((q.m - 1) * x) / ((2 * q.m - 1) * x - q.m);
+      };
+    }));
+    return {
+      neb: isF(neb) ? toCanvasF(neb.fits) : neb,
+      stars: isF(stars) ? toCanvasF(stars.fits) : stars,
+      note: stf ? 'FITS esticado automaticamente (mesma curva nas duas camadas).' : 'FITS usado como está (já esticado).',
+      fits: true, stretched: !!stf,
+    };
+  }
+
   // ---------- detecção e recorte das estrelas ----------
 
   function radialMask(g, cx, cy, R) {
@@ -398,7 +455,7 @@ window.FlyEngine = (function () {
     return { neb, stars };
   }
 
-  return { FORMATS, DEFAULTS, PRESETS, fileToBitmap, buildScene, drawFrame, pickVanishing, exportVideo, demoLayers };
+  return { FORMATS, DEFAULTS, PRESETS, fileToBitmap, readLayer, prepareLayers, buildScene, drawFrame, pickVanishing, exportVideo, demoLayers };
 })();
 
 /**
@@ -451,15 +508,16 @@ window.FlyStudio = (function () {
             <section class="fs-sec">
               <div class="fs-sec__title">1 · Camadas</div>
               <label class="fs-file" id="fs-file-neb">
-                <input type="file" accept="image/*,.tif,.tiff" data-layer="neb" hidden />
+                <input type="file" accept="image/*,.tif,.tiff,.fit,.fits,.fts" data-layer="neb" hidden />
                 <span class="fs-file__icon">🌫️</span>
-                <span class="fs-file__txt"><strong>Nebulosa sem estrelas</strong><small id="fs-name-neb">${esc(layers.nebName) || 'JPEG, PNG ou TIFF'}</small></span>
+                <span class="fs-file__txt"><strong>Nebulosa sem estrelas</strong><small id="fs-name-neb">${esc(layers.nebName) || 'FITS (Siril), TIFF, PNG ou JPEG'}</small></span>
               </label>
               <label class="fs-file" id="fs-file-stars">
-                <input type="file" accept="image/*,.tif,.tiff" data-layer="stars" hidden />
+                <input type="file" accept="image/*,.tif,.tiff,.fit,.fits,.fts" data-layer="stars" hidden />
                 <span class="fs-file__icon">✨</span>
                 <span class="fs-file__txt"><strong>Só as estrelas</strong><small id="fs-name-stars">${esc(layers.starsName) || 'fundo preto, mesmo enquadramento'}</small></span>
               </label>
+              <label class="fs-check" id="fs-stretch-row" hidden><input type="checkbox" id="fs-stretch" /> Esticar FITS (pra arquivos ainda lineares)</label>
               <button class="fs-link" id="fs-demo">Testar com imagem de exemplo</button>
               <div class="fs-status" id="fs-status"></div>
             </section>
@@ -564,9 +622,11 @@ window.FlyStudio = (function () {
       $('#fs-busy').hidden = false; $('#fs-empty').hidden = true;
       await new Promise((r) => setTimeout(r, 30)); // deixa o aviso aparecer
       try {
-        scene = E.buildScene(layers.neb, layers.stars);
+        const prep = E.prepareLayers(layers.neb, layers.stars, layers.stretch);
+        $('#fs-stretch-row').hidden = !prep.fits; $('#fs-stretch').checked = !!prep.stretched;
+        scene = E.buildScene(prep.neb, prep.stars);
         t = 0; playing = true; $('#fs-play').textContent = '❚❚';
-        setStatus(`✓ ${scene.stars.length.toLocaleString('pt-BR')} estrelas encontradas e separadas em profundidade.${scene.aspectWarning ? '<br>⚠ As duas imagens têm proporções diferentes — confira se são do mesmo enquadramento.' : ''}`, scene.aspectWarning ? 'warn' : 'ok');
+        setStatus(`✓ ${scene.stars.length.toLocaleString('pt-BR')} estrelas encontradas e separadas em profundidade.${prep.note ? '<br>' + prep.note : ''}${scene.aspectWarning ? '<br>⚠ As duas imagens têm proporções diferentes — confira se são do mesmo enquadramento.' : ''}`, scene.aspectWarning ? 'warn' : 'ok');
         $('#fs-export').disabled = false;
         showVp();
       } catch (err) {
@@ -579,14 +639,16 @@ window.FlyStudio = (function () {
       const which = inp.dataset.layer;
       setStatus('Lendo ' + esc(file.name) + '…');
       try {
-        const bmp = await E.fileToBitmap(file);
-        layers[which] = bmp; layers[which + 'Name'] = file.name;
+        const bmp = await E.readLayer(file);
+        layers[which] = bmp; layers[which + 'Name'] = file.name; layers.stretch = null; // detecta de novo
         $('#fs-name-' + which).textContent = file.name;
         $('#fs-file-' + which).classList.add('fs-file--ok');
         await rebuild();
       } catch (err) { setStatus('Não consegui abrir ' + esc(file.name) + ': ' + esc(err.message || err), 'err'); }
       inp.value = '';
     }));
+
+    $('#fs-stretch').addEventListener('change', (e) => { layers.stretch = e.target.checked; rebuild(); });
 
     $('#fs-demo').addEventListener('click', async () => {
       const d = E.demoLayers();
