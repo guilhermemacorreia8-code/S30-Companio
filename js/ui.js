@@ -11,9 +11,17 @@ window.UI = (function () {
     galaxia: 'Galáxia',
     aglomerado: 'Aglomerado',
     planeta: 'Planeta',
-    paisagem: 'Paisagem',
+    paisagem: 'Via Láctea',
     outro: 'Outro',
   };
+
+  // Tag do card: Lua e Sol são tipo "planeta" por dentro (mesma lógica de captura), mas aparecem com o próprio nome.
+  function typeLabelFor(obj) {
+    if (!obj) return '';
+    if (obj.id === 'LUA') return 'Lua';
+    if (obj.id === 'SOL') return 'Sol';
+    return TYPE_LABELS[obj.type] || obj.type;
+  }
 
   function escapeHtml(str) {
     return String(str || '').replace(/[&<>"']/g, (c) => ({
@@ -582,7 +590,7 @@ window.UI = (function () {
         return `
           <article class="object-card ${isAtlasTop ? 'object-card--atlas-top' : ''}" tabindex="0" role="button" data-object-id="${escapeHtml(obj.id)}">
             <div class="object-card__frame ${cover ? '' : 'object-card__frame--empty'}">
-              <span class="object-card__badge">${escapeHtml(TYPE_LABELS[obj.type] || obj.type)}</span>
+              <span class="object-card__badge">${escapeHtml(typeLabelFor(obj))}</span>
               ${isAtlasTop ? '<span class="object-card__badge object-card__badge--atlas">Top hoje</span>' : ''}
               ${cover ? `<img src="${cover.thumbUrl}" alt="${escapeHtml(obj.commonName)}" loading="lazy" />` : 'SEM FOTO AINDA'}
 
@@ -682,7 +690,7 @@ window.UI = (function () {
         <button class="detail-back" id="btn-back">← Voltar ao catálogo</button>
 
         ${TS.heroHtml(obj, mainPhotos, prog, {
-          typeLabel: TYPE_LABELS[obj.type] || obj.type,
+          typeLabel: typeLabelFor(obj),
           isPlanet: isSolarSystemBody, isLandscape,
           canPlan, inPlanTonight: todayPlan.includes(obj.id),
         })}

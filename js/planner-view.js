@@ -357,7 +357,7 @@ window.PlannerView = (function () {
       <div class="pv-target ${inPlan ? 'is-planned' : ''}">
         <button class="pv-star" data-pv-plan="${esc(o.id)}" title="${inPlan ? 'Tirar do plano' : 'Pôr no plano'}">${inPlan ? '★' : '☆'}</button>
         <div class="pv-target__main" ${e.inCatalog ? `data-pv-open="${esc(o.id)}"` : ''}>
-          <div class="pv-target__name">${esc(o.commonName)} <span class="pv-muted">${o.catalog && o.catalog !== '—' && !String(o.commonName).includes(o.catalog) ? esc(o.catalog) + ' · ' : ''}${TYPE_LABEL[o.type] || ''}</span></div>
+          <div class="pv-target__name">${esc(o.commonName)} <span class="pv-muted">${o.catalog && o.catalog !== '—' && !String(o.commonName).includes(o.catalog) ? esc(o.catalog) + ' · ' : ''}${o.id === 'LUA' || o.id === 'SOL' ? '' : TYPE_LABEL[o.type] || ''}</span></div>
           <div class="pv-target__facts">${facts.map(esc).join(' · ')}</div>
           ${progress ? `<div class="pv-target__progress">${esc(progress)}</div>` : ''}
         </div>
