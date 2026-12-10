@@ -1937,3 +1937,6 @@ label.fs-check[hidden] { display: none; }
 .form-field label.om-force { display: flex; text-transform: none; letter-spacing: normal; font-family: var(--font-body, inherit); font-size: 12px; margin: 6px 0 0; }
 .form-field label.om-force[hidden] { display: none; }
 .om-force input[type="checkbox"] { width: auto; margin: 0; }
+.fs-hint { font-size: 12px; color: var(--ink-dim); line-height: 1.4; }
+.fs-hint:empty { display: none; }
+label.fs-slider[hidden] { display: none; }

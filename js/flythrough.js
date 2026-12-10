@@ -25,7 +25,7 @@ window.FlyEngine = (function () {
     '16:9': { w: 1920, h: 1080, label: 'Paisagem 16:9' },
   };
 
-  const DEFAULTS = { duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
+  const DEFAULTS = { starCount: 3000, starBoost: 50, duration: 10, speed: 0.55, rotation: 10, zoom: 1.3, near: 0.55, trail: 0.3, smooth: true, vx: 0.5, vy: 0.5, format: '9:16' };
 
   const PRESETS = {
     suave: { label: 'Deriva suave', duration: 12, speed: 0.25, rotation: 5, zoom: 1.15, near: 0.35, trail: 0.1 },
@@ -83,11 +83,57 @@ window.FlyEngine = (function () {
   }
 
   /**
+   * Camada de estrelas LINEAR (o StarNet do Siril costuma devolver a máscara de estrelas
+   * sem esticar: quase tudo entre 0 e 0,003). Usada "como está", só as ~20 mais brilhantes
+   * aparecem. Detecta isso pela distribuição de brilho.
+   */
+  function starLayerStats(raw) {
+    const F = window.FitsDecode; const nm = raw.nominalMax; const P = raw.planes; const n = P[0].length;
+    const step = Math.max(1, Math.floor(n / 250000)); const s = [];
+    for (let i = 0; i < n; i += step) { let v = P[0][i]; for (let k = 1; k < P.length; k++) if (P[k][i] > v) v = P[k][i]; if (v === v) s.push(v / nm); }
+    s.sort((a, b) => a - b);
+    const med = F.pct(s, 0.5);
+    const dev = s.map((v) => Math.abs(v - med)).sort((a, b) => a - b);
+    const sigma = F.pct(dev, 0.5) * 1.4826;
+    return { med, sigma, p999: F.pct(s, 0.999), linear: F.pct(s, 0.999) < 0.05 };
+  }
+
+  /**
+   * Esticamento asinh das estrelas (o mesmo princípio do StarComposer/VeraLux): revela as fracas
+   * sem estourar as brilhantes, e preserva a cor (mesmo fator nos 3 canais).
+   * boost 0..100 (50 = automático: o 99,9º percentil vai a ~1/3 do branco).
+   */
+  function renderStarsAsinh(raw, st, boost) {
+    const bp = st.med + 3 * st.sigma;
+    const target = 0.33; const p = Math.max(1e-6, st.p999 - bp);
+    let lo = 1; let hi = 1e7; // acha beta: asinh(p*beta)/asinh(beta) = target
+    for (let it = 0; it < 60; it++) { const m = Math.sqrt(lo * hi); if (Math.asinh(p * m) / Math.asinh(m) < target) lo = m; else hi = m; }
+    const beta = Math.sqrt(lo * hi) * Math.pow(4, ((boost == null ? 50 : boost) - 50) / 25);
+    const norm = 1 / Math.asinh(beta);
+    const { planes, w, h, color, flip } = raw; const nm = raw.nominalMax;
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d'); const img = ctx.createImageData(w, h); const d = img.data;
+    for (let y = 0; y < h; y++) {
+      const sy = flip ? h - 1 - y : y;
+      for (let x = 0; x < w; x++) {
+        const si = sy * w + x; const o = (y * w + x) * 4;
+        const r = planes[0][si] / nm - bp; const g = (color ? planes[1][si] : planes[0][si]) / nm - bp; const b = (color ? planes[2][si] : planes[0][si]) / nm - bp;
+        const L = Math.max(r, g, b);
+        if (!(L > 0)) { d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = 255; continue; }
+        const k = Math.asinh(L * beta) * norm / L;
+        d[o] = clamp(r * k, 0, 1) * 255; d[o + 1] = clamp(g * k, 0, 1) * 255; d[o + 2] = clamp(b * k, 0, 1) * 255; d[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return cv;
+  }
+
+  /**
    * Converte camadas FITS em canvas com UM esticamento em comum (definido pela nebulosa),
    * pra estrelas e nebulosa continuarem combinando. Já esticadas (o normal depois do
    * StarNet no Siril) → mostra como estão; ainda lineares → curva STF da nebulosa nas duas.
    */
-  function prepareLayers(neb, stars, force) {
+  function prepareLayers(neb, stars, force, starBoost) {
     const isF = (x) => x && x.fits;
     if (!isF(neb) && !isF(stars)) return { neb, stars, note: '', fits: false };
     const F = window.FitsDecode;
@@ -110,12 +156,14 @@ window.FlyEngine = (function () {
         return x === 0 ? 0 : ((q.m - 1) * x) / ((2 * q.m - 1) * x - q.m);
       };
     }));
-    return {
-      neb: isF(neb) ? toCanvasF(neb.fits) : neb,
-      stars: isF(stars) ? toCanvasF(stars.fits) : stars,
-      note: stf ? 'FITS esticado automaticamente (mesma curva nas duas camadas).' : 'FITS usado como está (já esticado).',
-      fits: true, stretched: !!stf,
-    };
+    // estrelas lineares ganham esticamento próprio (senão quase todas ficam invisíveis)
+    const sst = isF(stars) ? starLayerStats(stars.fits) : null;
+    const starsLinear = !!(sst && sst.linear);
+    const starsCanvas = !isF(stars) ? stars : starsLinear ? renderStarsAsinh(stars.fits, sst, starBoost) : toCanvasF(stars.fits);
+    const notes = [];
+    if (isF(neb)) notes.push(stf ? 'Nebulosa esticada automaticamente.' : 'Nebulosa usada como está (já esticada).');
+    if (starsLinear) notes.push('Camada de estrelas estava linear — esticada à parte (asinh) pra revelar as fracas.');
+    return { neb: isF(neb) ? toCanvasF(neb.fits) : neb, stars: starsCanvas, note: notes.join(' '), fits: true, stretched: !!stf, starsLinear };
   }
 
   // ---------- detecção e recorte das estrelas ----------
@@ -142,7 +190,7 @@ window.FlyEngine = (function () {
     const dev = new Uint8Array(N); for (let i = 0; i < N; i++) dev[i] = Math.abs(sample[i] - med);
     dev.sort();
     const mad = dev[N >> 1] * 1.4826;
-    const thr = Math.min(250, med + Math.max(16, 7 * mad));
+    const thr = Math.min(250, med + Math.max(6, 5 * mad));
 
     // candidatos: máximos locais acima do limiar
     const cands = [];
@@ -159,7 +207,8 @@ window.FlyEngine = (function () {
     const claimed = new Uint8Array(w * h);
     const stars = [];
     const limit = maxStars || 1800;
-    for (let ci = 0; ci < cands.length && stars.length < limit; ci++) {
+    const extra = []; // estrelas reais além do limite: saem do vídeo (inclusive do resíduo)
+    for (let ci = 0; ci < cands.length; ci++) {
       const i = cands[ci]; if (claimed[i]) continue;
       let x = i % w; let y = (i / w) | 0;
       const peak = L[i]; const half = med + (peak - med) * 0.25;
@@ -185,7 +234,8 @@ window.FlyEngine = (function () {
           if ((xx - x) * (xx - x) + (yy - y) * (yy - y) <= claimR * claimR) claimed[yy * w + xx] = 1;
         }
       }
-      stars.push({ x, y, r, R, flux: (peak - med) * r * r });
+      const star = { x, y, r, R, flux: (peak - med) * r * r };
+      if (stars.length < limit) stars.push(star); else extra.push(star);
     }
 
     // atlas de sprites (prateleiras)
@@ -210,21 +260,22 @@ window.FlyEngine = (function () {
       ag.drawImage(tmp, s.ax, s.ay);
       radialMask(rg, s.x, s.y, s.R);
     });
+    extra.forEach((s) => radialMask(rg, s.x, s.y, s.R));
 
     // profundidade: ordem de brilho + um pouco de acaso
     const byFlux = stars.slice().sort((a, b) => b.flux - a.flux);
     byFlux.forEach((s, k) => { s.b = stars.length > 1 ? 1 - k / (stars.length - 1) : 1; s.j = rnd(); });
-    return { stars, atlas, residual, threshold: thr };
+    return { stars, atlas, residual, threshold: thr, found: stars.length + extra.length };
   }
 
   /** Monta a cena a partir das duas imagens (bitmaps ou canvases). */
-  function buildScene(nebSrc, starsSrc) {
+  function buildScene(nebSrc, starsSrc, maxStars) {
     const neb = toCanvas(nebSrc);
     const sw = starsSrc.naturalWidth || starsSrc.width; const sh = starsSrc.naturalHeight || starsSrc.height;
     const aspectDiff = Math.abs(sw / sh - neb.width / neb.height) / (neb.width / neb.height);
     const starsC = toCanvas(starsSrc, neb.width, neb.height);
-    const a = analyzeStars(starsC, isSmallDevice() ? 1200 : 1800);
-    return { neb, residual: a.residual, atlas: a.atlas, stars: a.stars, w: neb.width, h: neb.height, aspectWarning: aspectDiff > 0.03 };
+    const a = analyzeStars(starsC, maxStars || (isSmallDevice() ? 1500 : 3000));
+    return { neb, residual: a.residual, atlas: a.atlas, stars: a.stars, found: a.found, w: neb.width, h: neb.height, aspectWarning: aspectDiff > 0.03 };
   }
 
   // ---------- desenho de um quadro ----------
@@ -523,14 +574,27 @@ window.FlyStudio = (function () {
             </section>
 
             <section class="fs-sec">
-              <div class="fs-sec__title">2 · Formato</div>
+              <div class="fs-sec__title">2 · Estrelas</div>
+              <label class="fs-slider">
+                <span class="fs-slider__head"><span>Quantidade de estrelas</span><output id="fs-out-starCount">${params.starCount.toLocaleString('pt-BR')}</output></span>
+                <input type="range" min="100" max="8000" step="100" value="${params.starCount}" id="fs-starCount" />
+              </label>
+              <label class="fs-slider" id="fs-boost-row" hidden>
+                <span class="fs-slider__head"><span>Realce das estrelas fracas</span><output id="fs-out-starBoost">${params.starBoost}%</output></span>
+                <input type="range" min="0" max="100" step="1" value="${params.starBoost}" id="fs-starBoost" />
+              </label>
+              <div class="fs-hint" id="fs-stars-hint"></div>
+            </section>
+
+            <section class="fs-sec">
+              <div class="fs-sec__title">3 · Formato</div>
               <div class="fs-chips" id="fs-formats">
                 ${Object.entries(E.FORMATS).map(([k, f]) => `<button class="mn-layer ${params.format === k ? 'mn-layer--on' : ''}" data-format="${k}">${f.label}</button>`).join('')}
               </div>
             </section>
 
             <section class="fs-sec">
-              <div class="fs-sec__title">3 · Movimento</div>
+              <div class="fs-sec__title">4 · Movimento</div>
               <div class="fs-chips" id="fs-presets">
                 ${Object.entries(E.PRESETS).map(([k, pr]) => `<button class="mn-layer" data-preset="${k}">${pr.label}</button>`).join('')}
               </div>
@@ -544,7 +608,7 @@ window.FlyStudio = (function () {
             </section>
 
             <section class="fs-sec">
-              <div class="fs-sec__title">4 · Vídeo</div>
+              <div class="fs-sec__title">5 · Vídeo</div>
               <button class="btn-primary" id="fs-export" disabled>🎬 Gerar vídeo</button>
               <div class="fs-progress" id="fs-progress" hidden><div class="fs-progress__bar" id="fs-bar"></div><span id="fs-ptxt"></span><button class="fs-link" id="fs-cancel">Cancelar</button></div>
               <div class="fs-result" id="fs-result" hidden></div>
@@ -622,11 +686,15 @@ window.FlyStudio = (function () {
       $('#fs-busy').hidden = false; $('#fs-empty').hidden = true;
       await new Promise((r) => setTimeout(r, 30)); // deixa o aviso aparecer
       try {
-        const prep = E.prepareLayers(layers.neb, layers.stars, layers.stretch);
+        const prep = E.prepareLayers(layers.neb, layers.stars, layers.stretch, params.starBoost);
         $('#fs-stretch-row').hidden = !prep.fits; $('#fs-stretch').checked = !!prep.stretched;
-        scene = E.buildScene(prep.neb, prep.stars);
+        $('#fs-boost-row').hidden = !prep.starsLinear;
+        scene = E.buildScene(prep.neb, prep.stars, params.starCount);
+        $('#fs-stars-hint').textContent = scene.found > scene.stars.length
+          ? `Usando as ${scene.stars.length.toLocaleString('pt-BR')} mais brilhantes de ${scene.found.toLocaleString('pt-BR')} encontradas.`
+          : `Todas as ${scene.found.toLocaleString('pt-BR')} estrelas encontradas estão no vídeo${prep.starsLinear ? ' — suba o realce pra revelar mais' : ''}.`;
         t = 0; playing = true; $('#fs-play').textContent = '❚❚';
-        setStatus(`✓ ${scene.stars.length.toLocaleString('pt-BR')} estrelas encontradas e separadas em profundidade.${prep.note ? '<br>' + prep.note : ''}${scene.aspectWarning ? '<br>⚠ As duas imagens têm proporções diferentes — confira se são do mesmo enquadramento.' : ''}`, scene.aspectWarning ? 'warn' : 'ok');
+        setStatus(`✓ ${scene.stars.length.toLocaleString('pt-BR')} estrelas no voo, separadas em profundidade.${prep.note ? '<br>' + prep.note : ''}${scene.aspectWarning ? '<br>⚠ As duas imagens têm proporções diferentes — confira se são do mesmo enquadramento.' : ''}`, scene.aspectWarning ? 'warn' : 'ok');
         $('#fs-export').disabled = false;
         showVp();
       } catch (err) {
@@ -649,6 +717,11 @@ window.FlyStudio = (function () {
     }));
 
     $('#fs-stretch').addEventListener('change', (e) => { layers.stretch = e.target.checked; rebuild(); });
+    [['starCount', (v) => v.toLocaleString('pt-BR')], ['starBoost', (v) => v + '%']].forEach(([k, fmt]) => {
+      const inp = $('#fs-' + k);
+      inp.addEventListener('input', () => { $('#fs-out-' + k).textContent = fmt(Number(inp.value)); });
+      inp.addEventListener('change', () => { params[k] = Number(inp.value); save(); rebuild(); }); // refaz ao soltar
+    });
 
     $('#fs-demo').addEventListener('click', async () => {
       const d = E.demoLayers();
