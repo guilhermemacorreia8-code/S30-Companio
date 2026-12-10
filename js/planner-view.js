@@ -307,6 +307,21 @@ window.PlannerView = (function () {
     }
   }
 
+  function calSession(schedule, night) {
+    const timed = schedule.filter((s) => s.start);
+    if (!window.GCal || !timed.length) return '';
+    const start = timed.reduce((a, s) => (s.start < a ? s.start : a), timed[0].start);
+    const end = timed.reduce((a, s) => (s.end > a ? s.end : a), timed[0].end);
+    const names = timed.map((s) => s.eval.obj.commonName);
+    const place = window.Locations && window.Locations.getActive ? window.Locations.getActive() : null;
+    return window.GCal.button({
+      title: `🔭 Astrofoto: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ' +' + (names.length - 3) : ''}`,
+      start: new Date(start.getTime() - 20 * 60e3), end,
+      location: place && place.name ? place.name : '',
+      details: ['Roteiro da noite (S30 Companion):', ...timed.map((s) => `${hhmm(s.start)}–${hhmm(s.end)}  ${s.eval.obj.commonName}`), '', `Escuro astronômico: ${hhmm(night.darkStart)} → ${hhmm(night.darkEnd)}.`, 'Monte o S30 uns 20 min antes. Abra o app pra ver a previsão de nuvens e seeing.'].join('\n'),
+    }, 'Agenda');
+  }
+
   function scheduleHtml(schedule, night) {
     if (!schedule.length) {
       return `<div class="panel pv-schedule"><div class="panel__title">Roteiro da noite</div>
@@ -316,7 +331,7 @@ window.PlannerView = (function () {
     const pos = (d) => Math.max(0, Math.min(100, ((d - night.darkStart) / total) * 100));
     return `
       <div class="panel pv-schedule">
-        <div class="panel__title">Roteiro da noite</div>
+        <div class="panel__title pv-sched-head">Roteiro da noite ${calSession(schedule, night)}</div>
         <div class="pv-timeline">
           ${schedule.filter((s) => s.start).map((s, i) => `<div class="pv-timeline__block pv-tl-${i % 5}" style="left:${pos(s.start)}%;width:${Math.max(1.5, pos(s.end) - pos(s.start))}%" title="${esc(s.eval.obj.commonName)} ${hhmm(s.start)}–${hhmm(s.end)}"></div>`).join('')}
         </div>

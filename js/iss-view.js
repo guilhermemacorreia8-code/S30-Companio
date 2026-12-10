@@ -33,6 +33,25 @@ window.IssView = (function () {
     return d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' }) + ' às ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
+  function calEvent(e, inside) {
+    const sun = e.body === 'Sun';
+    const t = e.time.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const pt = `${e.best.lat.toFixed(5)},${e.best.lon.toFixed(5)}`;
+    return {
+      title: `🛰 ${e.station.name} na frente ${sun ? 'do Sol' : 'da Lua'} às ${t}`,
+      start: new Date(e.time.getTime() - 15 * 60e3), end: new Date(e.time.getTime() + 5 * 60e3),
+      location: inside ? '' : pt,
+      details: [
+        `Trânsito às ${t} (dura ${e.durationS ? br(e.durationS, 1) + ' s' : 'menos de 1 s'}).`,
+        inside ? 'Passa onde você está.' : `Faixa a ${br(e.distKm, e.distKm < 10 ? 1 : 0)} km de você, para ${dirName(e.brg)}. Fique a menos de ${br(e.halfWidthKm, 1)} km da linha do meio. Ponto mais perto: ${pt}`,
+        `${sun ? 'Sol' : 'Lua'} a ${Math.round(e.bodyAlt)}° de altura, para ${dirName(e.bodyAz)}.`,
+        sun ? 'FILTRO SOLAR no S30 (obrigatório). Modo Sol.' : 'Modo Lua.',
+        'Comece a gravar vídeo 1 minuto antes e pare 1 minuto depois.',
+        'Abra o S30 Companion na véspera: a faixa é recalculada com a órbita mais nova e pode andar alguns km.',
+      ].join('\n'),
+    };
+  }
+
   function cardHtml(e, i) {
     const sun = e.body === 'Sun';
     const inside = e.distKm <= e.halfWidthKm;
@@ -53,6 +72,7 @@ window.IssView = (function () {
         <div class="iss-card__actions">
           <button class="btn-secondary pv-inline" data-iss-map="${i}">${state.open[i] ? 'Fechar mapa' : '🗺 Ver a faixa no mapa'}</button>
           <a class="btn-secondary pv-inline" href="https://www.google.com/maps/dir/?api=1&destination=${e.best.lat.toFixed(5)},${e.best.lon.toFixed(5)}" target="_blank" rel="noopener">Rota no Google Maps</a>
+          ${window.GCal ? window.GCal.button(calEvent(e, inside), 'Agenda') : ''}
         </div>
         ${state.open[i] ? `<div class="iss-map" id="iss-map-${i}"></div>` : ''}
         <details class="ph-info"><summary>📱 Como fotografar</summary><ol class="ph-steps">${how}</ol></details>

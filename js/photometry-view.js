@@ -251,6 +251,12 @@ window.PhotometryView = (function () {
             <li>Modo <b>Photometry</b>, exposição <b>${x.exp} s</b>${x.exp === 2 ? ' (estrela brilhante: não deixe saturar)' : ''}, <b>filtro LP desligado</b>, salvar quadros FITS ligado.</li>
             <li>Toque na estrela no centro da tela → <b>Start Logging</b>${dur > 30 ? ' e deixe gravando até ' + hm(x.end) : ''}. No fim, exporte o CSV e importe aqui.</li>
           </ol></span></div>
+        ${window.GCal ? `<div class="ph-plan__row"><span class="ph-plan__k"></span><span>${window.GCal.button({
+          title: `📈 Fotometria: ${s.name}${x.event ? ' (' + x.event.what + ' ' + hm(x.event.at) + ')' : ''}`,
+          start: new Date(x.start.getTime() - 15 * 60e3), end: x.end,
+          location: x.pick && x.pick.o && x.pick.o.id ? x.pick.o.name : '',
+          details: [`Gravar das ${hm(x.start)} às ${hm(x.end)}${x.event ? ' · ' + x.event.what + ' às ' + hm(x.event.at) : ''}.`, x.pick && x.pick.o ? 'De: ' + x.pick.o.name : '', 'Apontar: ' + dirName(x.pm.az) + ', ' + Math.round(x.pm.alt) + '° de altura.', `No Seestar: busque ${s.name} (AR ${raTxt(s.ra)} · Dec ${decTxt(s.dec)}), modo Photometry, exposição ${x.exp} s, filtro LP desligado, FITS ligado, Start Logging.`, 'Depois exporte o CSV e importe no S30 Companion.'].filter(Boolean).join('\n'),
+        }, 'Lembrete na agenda')}</span></div>` : ''}
       </div>`;
   }
 
@@ -630,7 +636,7 @@ window.PhotometryView = (function () {
     const back = root.querySelector('#btn-back');
     if (back) back.addEventListener('click', () => { location.hash = star ? '#/photometry' : '#/'; });
     root.querySelectorAll('[data-ph-open]').forEach((el) => el.addEventListener('click', (ev) => {
-      if (ev.target.closest('.ph-info')) return; // abrir a explicação não troca de página
+      if (ev.target.closest('.ph-info, .gcal-btn')) return; // explicação e agenda não trocam de página
       location.hash = '#/photometry/' + encodeURIComponent(el.dataset.phOpen); }));
     const csv = root.querySelector('[data-ph="csv"]');
     if (csv) csv.addEventListener('change', () => { if (csv.files[0]) importCsv(csv.files[0]); });

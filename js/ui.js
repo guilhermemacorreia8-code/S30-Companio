@@ -548,7 +548,7 @@ window.UI = (function () {
           <div class="event-row__name">${escapeHtml(e.name)} ${e.photogenic ? '<span class="event-row__photo-badge">📷</span>' : ''}</div>
           <div class="event-row__detail">${escapeHtml(e.detail)}</div>
         </div>
-        <span class="event-row__date">${dateStr}</span>
+        <span class="event-row__date">${dateStr}${window.GCal ? window.GCal.button({ title: `${icon} ${e.name}`, start: d, allDay: true, details: e.detail + '\n\n(S30 Companion — calendário astronômico)' }, '', 'event-row__cal') : ''}</span>
       </div>`;
   }
 

@@ -2078,3 +2078,10 @@ label.fs-slider[hidden] { display: none; }
 .ig-tagsw { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; margin-bottom: 8px; }
 #ig-caption { width: 100%; box-sizing: border-box; font: 13px/1.5 system-ui, sans-serif; background: #0a0d14; color: var(--ink, #e8eaed); border: 1px solid var(--line, #232a38); border-radius: 8px; padding: 10px; resize: vertical; }
 .ig-cap-row, .ig-out__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+
+/* ---------- Google Agenda ---------- */
+.gcal-btn { text-decoration: none; white-space: nowrap; }
+.pv-sched-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pv-sched-head .gcal-btn { font-size: 12px; text-transform: none; letter-spacing: 0; }
+.event-row__cal { display: inline-block; margin-left: 8px; text-decoration: none; opacity: .65; font-size: 15px; }
+.event-row__cal:hover { opacity: 1; }
