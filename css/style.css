@@ -2025,3 +2025,17 @@ label.fs-slider[hidden] { display: none; }
 .ph-more > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent-ion); padding: 8px 0; }
 .pv-target__note { font-size: 12px; color: var(--ink-dim); margin-top: 3px; line-height: 1.5; }
 .pv-ev-more > summary { cursor: pointer; font-size: 12px; color: var(--accent-ion); padding: 8px 0 4px; }
+
+/* ============ Trânsitos da ISS ============ */
+.iss-radius { align-items: center; margin-bottom: 12px; }
+.iss-card { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-hairline); margin-bottom: 10px; }
+.iss-card.is-here { border-color: rgba(110,231,160,.55); background: rgba(110,231,160,.06); }
+.iss-card__title { font-weight: 600; font-size: 15px; }
+.iss-card__when { color: var(--accent-ion); font-size: 14px; margin: 3px 0 6px; }
+.iss-card__when::first-letter { text-transform: uppercase; }
+.iss-card__row { font-size: 13px; line-height: 1.55; margin-bottom: 4px; }
+.iss-card__row b { font-weight: 600; }
+.iss-card__actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.iss-card__actions a { text-decoration: none; display: inline-flex; align-items: center; }
+.iss-warn { font-size: 12px; color: #f0b88a; margin: 4px 0; }
+.iss-map { height: 320px; border-radius: 10px; margin: 8px 0; overflow: hidden; }
