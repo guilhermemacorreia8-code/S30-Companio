@@ -97,8 +97,22 @@ window.PhotometryView = (function () {
       why: 'Ninguém sabe prever as quedas: flagrar o começo de uma ajuda a entender como a poeira se forma.',
     },
   };
+  INFO.sn = {
+    t: 'Supernova',
+    what: 'A explosão de uma estrela inteira, numa outra galáxia. Por algumas semanas ela brilha tanto quanto bilhões de sóis juntos — por isso dá pra ver uma estrela só, a milhões de anos-luz, com o S30.',
+    curve: 'Sobe em poucos dias até o pico e depois apaga devagar, ao longo de semanas a meses. As do tipo Ia apagam de um jeito muito padronizado.',
+    why: 'As do tipo Ia são "velas padrão": comparando o brilho do pico com o que você mede, sai a distância da galáxia. Foi com elas que se descobriu que o Universo acelera.',
+  };
+  INFO.egn = {
+    t: 'Nova em outra galáxia',
+    what: 'Uma anã branca que rouba gás de uma estrela vizinha e explode na superfície — numa galáxia vizinha, como as Nuvens de Magalhães.',
+    curve: 'Sobe em horas e apaga em dias a semanas.',
+    why: 'São raras de pegar ao alcance do S30. Cada medida registra a explosão apagando.',
+  };
   function infoOf(s) {
     const t = String(s.type || '');
+    if (/^Supernova/.test(t)) return INFO.sn;
+    if (/extragal/i.test(t)) return INFO.egn;
     if (s.kind === 'ecl') return INFO[/EW/.test(t) ? 'EW' : /EB/.test(t) ? 'EB' : 'EA'];
     if (s.kind === 'ceph') return /W Vir|CW/.test(t) ? INFO.cw : INFO.ceph;
     if (s.kind === 'puls') return INFO.puls;

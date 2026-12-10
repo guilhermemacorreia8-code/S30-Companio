@@ -62,6 +62,14 @@ window.Photometry = (function () {
     const d = load();
     const list = TARGETS.slice();
     Object.values(d.stars).forEach((s) => { if (!list.some((t) => t.name === s.name)) list.push(s); });
+    if (window.SkyEvents) {
+      window.SkyEvents.targets(new Date()).filter((t) => t.event !== 'cometa').forEach((t) => {
+        const name = t.commonName.replace(/^(Supernova|Nova|Transiente) /, '').replace(/ em .*$/, '');
+        if (list.some((x) => x.name === name)) return;
+        list.push({ name, auid: '', ra: t.raDeg, dec: t.decDeg, type: t.event === 'nova' ? 'Nova extragaláctica' : /^unk/i.test(t.snType) ? 'Supernova (sem classificação)' : 'Supernova ' + t.snType, period: null, epoch: null, max: t.magnitude, min: t.magnitude + 2, kind: 'event', transient: true,
+          why: `${t.event === 'nova' ? 'Nova' : 'Supernova'}${t.host && t.host !== 'none' ? ' na galáxia ' + t.host : ''}, descoberta em ${t.first} por ${t.by}.${t.distTxt ? ' A luz dessa explosão saiu de lá há ~' + t.distTxt + '.' : ''} Medindo a cada 2–3 noites você desenha a curva de luz enquanto ela apaga.` });
+      });
+    }
     return list;
   }
   function getStar(name) { return allStars().find((s) => s.name === name) || null; }
@@ -277,8 +285,9 @@ window.Photometry = (function () {
   // ---------- medida em FITS ----------
 
   const catCache = new Map();
-  async function fetchCatalog(ra, dec, radius) {
-    const k = ra.toFixed(2) + ',' + dec.toFixed(2) + ',' + radius.toFixed(1);
+  async function fetchCatalog(ra, dec, radius, faint) {
+    const lim = Math.max(12.5, Math.min(15, faint || 0));
+    const k = ra.toFixed(2) + ',' + dec.toFixed(2) + ',' + radius.toFixed(1) + ',' + lim;
     if (catCache.has(k)) return catCache.get(k);
     const base = 'https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-c=' + encodeURIComponent(ra.toFixed(5) + ' ' + (dec >= 0 ? '+' : '') + dec.toFixed(5)) + '&-c.r=' + radius.toFixed(2) + '&-c.u=deg&-out.max=6000';
     const tsv = async (url) => {
@@ -288,7 +297,7 @@ window.Photometry = (function () {
     };
     const [tyc, apass] = await Promise.all([
       tsv(base + '&-source=I/259/tyc2&-out=RAmdeg,DEmdeg,BTmag,VTmag&VTmag=%3C11.5'),
-      tsv(base + '&-source=II/336/apass9&-out=RAJ2000,DEJ2000,Vmag,e_Vmag,Bmag&Vmag=%3C12.5').catch(() => []),
+      tsv(base + '&-source=II/336/apass9&-out=RAJ2000,DEJ2000,Vmag,e_Vmag,Bmag&Vmag=%3C' + lim).catch(() => []),
     ]);
     const stars = [];
     tyc.forEach(([r, d, bt, vt]) => {
@@ -534,7 +543,7 @@ window.Photometry = (function () {
     if (ra0 == null || dec0 == null || angDist(ra0, dec0, star.ra, star.dec) > 3) { ra0 = star.ra; dec0 = star.dec; }
     const halfDiag = Math.hypot(w, h) / 2 * scale / 3600;
     const radius = Math.min(2.5, halfDiag * 1.25 + angDist(ra0, dec0, star.ra, star.dec));
-    const cat = await fetchCatalog(ra0, dec0, radius);
+    const cat = await fetchCatalog(ra0, dec0, radius, (star.min != null ? star.min : 10) + 1);
     if (cat.length < 8) return { ok: false, reason: 'Catálogo com poucas estrelas aqui (sem internet?).' };
 
     const { dets } = detect(img, w, h, satLevel);

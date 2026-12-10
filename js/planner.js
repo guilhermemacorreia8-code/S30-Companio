@@ -50,7 +50,7 @@ window.Planner = (function () {
   ];
 
   // Quanto a Lua atrapalha cada tipo (o S30 tem filtro duo-band, que segura bem nebulosas de emissão).
-  const MOON_SENSITIVITY = { galaxia: 1, nebulosa: 0.45, aglomerado: 0.6, planeta: 0, outro: 0.8 };
+  const MOON_SENSITIVITY = { galaxia: 1, nebulosa: 0.45, aglomerado: 0.6, planeta: 0, outro: 0.8, cometa: 0.9, supernova: 0.6 };
 
   function isReady() {
     return typeof window.Astronomy !== 'undefined';

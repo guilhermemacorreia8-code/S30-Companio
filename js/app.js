@@ -26,6 +26,7 @@ window.App = (function () {
         if (window.Locations.isGpsActive() && /^#\/(plan|viewpoints|sun|moon|object\/)/.test(location.hash)) route();
       });
       if (window.Locations.isGpsActive()) window.Locations.refreshGps(10);
+      if (window.SkyEvents) window.SkyEvents.refresh().then((changed) => { if (changed && /^#\/(plan|photometry)/.test(location.hash)) routeView(); });
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && window.Locations.isGpsActive()) window.Locations.refreshGps(15);
       });

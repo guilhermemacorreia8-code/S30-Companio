@@ -3,7 +3,7 @@
  * Toda a astronomia fica em planner.js; aqui só estado da tela e HTML.
  */
 window.PlannerView = (function () {
-  const TYPE_LABEL = { nebulosa: 'Nebulosa', galaxia: 'Galáxia', aglomerado: 'Aglomerado', planeta: 'Planeta', paisagem: 'Paisagem', outro: 'Outro' };
+  const TYPE_LABEL = { nebulosa: 'Nebulosa', galaxia: 'Galáxia', aglomerado: 'Aglomerado', planeta: 'Planeta', paisagem: 'Paisagem', outro: 'Outro', cometa: 'Cometa', supernova: 'Supernova' };
   const VERDICT = {
     otimo: { label: 'Ótimo', cls: 'pv-v--otimo' },
     bom: { label: 'Bom', cls: 'pv-v--bom' },
@@ -123,6 +123,10 @@ window.PlannerView = (function () {
     const noCoords = ctx.allObjects.filter((o) => o.type !== 'paisagem' && !window.Planner.hasCoords(o));
 
     const view = currentView(place);
+    const events = window.SkyEvents ? window.SkyEvents.targets(day) : [];
+    const evEvals = events.map((o) => window.Planner.evaluateTarget(o, night, state.minAlt, view)).filter(Boolean)
+      .map((e) => Object.assign(e, { inCatalog: false, progress: {} }))
+      .sort((a, b) => a.obj.magnitude - b.obj.magnitude);
     const evals = candidates
       .map((o) => window.Planner.evaluateTarget(o, night, state.minAlt, view))
       .filter(Boolean)
@@ -130,7 +134,7 @@ window.PlannerView = (function () {
       .sort((a, b) => b.score - a.score);
 
     const planIds = window.Planner.getPlan(day);
-    const planned = planIds.map((id) => evals.find((e) => e.obj.id === id)).filter(Boolean);
+    const planned = planIds.map((id) => evals.concat(evEvals).find((e) => e.obj.id === id)).filter(Boolean);
     const schedule = window.Planner.buildSchedule(planned, night);
 
     const typed = evals.filter((e) => state.type === 'all' || e.obj.type === state.type);
@@ -141,6 +145,7 @@ window.PlannerView = (function () {
       ${controlsHtml(place)}
       ${nightHtml(night)}
       ${scheduleHtml(schedule, night)}
+      ${eventsHtml(evEvals, night, planIds)}
       <div class="panel">
         <div class="panel__title">Alvos da noite <span class="pv-muted">· acima de ${state.minAlt}° no escuro${view ? ' · pela ' + esc(view.name) : ''}</span></div>
         <div class="pv-filters">
@@ -353,6 +358,18 @@ window.PlannerView = (function () {
     return { sessions: photos.length, minutes: Math.round(seconds / 60), targetMinutes: target.targetMinutes };
   }
 
+  function eventsHtml(list, night, planIds) {
+    if (!list.length) return '';
+    const ok = list.filter((e) => e.verdict !== 'baixo' && e.verdict !== 'nao' && e.verdict !== 'fora');
+    const rest = list.filter((e) => !ok.includes(e));
+    return `
+      <div class="panel">
+        <div class="panel__title">☄️ Novidades no céu <span class="pv-muted">· cometas e supernovas de agora, atualizados todo dia</span></div>
+        ${ok.length ? ok.map((e) => targetRowHtml(e, night, planIds.includes(e.obj.id))).join('') : `<p class="panel__note">Nenhum cometa ou supernova ao alcance do S30 fica bom hoje acima de ${state.minAlt}° no seu céu.</p>`}
+        ${rest.length ? `<details class="pv-ev-more"><summary>Fora de alcance hoje (${rest.length})</summary>${rest.map((e) => targetRowHtml(e, night, planIds.includes(e.obj.id))).join('')}</details>` : ''}
+      </div>`;
+  }
+
   function targetRowHtml(e, night, inPlan) {
     const v = VERDICT[e.verdict];
     const o = e.obj;
@@ -372,14 +389,15 @@ window.PlannerView = (function () {
       <div class="pv-target ${inPlan ? 'is-planned' : ''}">
         <button class="pv-star" data-pv-plan="${esc(o.id)}" title="${inPlan ? 'Tirar do plano' : 'Pôr no plano'}">${inPlan ? '★' : '☆'}</button>
         <div class="pv-target__main" ${e.inCatalog ? `data-pv-open="${esc(o.id)}"` : ''}>
-          <div class="pv-target__name">${esc(o.commonName)} <span class="pv-muted">${o.catalog && o.catalog !== '—' && !String(o.commonName).includes(o.catalog) ? esc(o.catalog) + ' · ' : ''}${o.id === 'LUA' || o.id === 'SOL' ? '' : TYPE_LABEL[o.type] || ''}</span></div>
+          <div class="pv-target__name">${esc(o.commonName)} <span class="pv-muted">${o.catalog && o.catalog !== '—' && !String(o.commonName).includes(o.catalog) ? esc(o.catalog) + ' · ' : ''}${o.id === 'LUA' || o.id === 'SOL' || o.event ? '' : TYPE_LABEL[o.type] || ''}</span></div>
           <div class="pv-target__facts">${facts.map(esc).join(' · ')}</div>
+          ${o.event ? `<div class="pv-target__note">${esc(o.note)}</div>` : ''}
           ${progress ? `<div class="pv-target__progress">${esc(progress)}</div>` : ''}
         </div>
         ${sparkline(e, night)}
         <div class="pv-target__side">
           <span class="pv-v ${v.cls}">${v.label}</span>
-          ${e.inCatalog ? '' : `<button class="btn-secondary pv-inline" data-pv-add="${esc(o.id)}">+ catálogo</button>`}
+          ${e.inCatalog || o.event ? '' : `<button class="btn-secondary pv-inline" data-pv-add="${esc(o.id)}">+ catálogo</button>`}
         </div>
       </div>`;
   }

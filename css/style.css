@@ -2023,3 +2023,5 @@ label.fs-slider[hidden] { display: none; }
 .ph-section { font-size: 13px; font-weight: 600; margin: 10px 0 4px; color: #9af0c0; }
 .ph-more { margin-top: 14px; }
 .ph-more > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent-ion); padding: 8px 0; }
+.pv-target__note { font-size: 12px; color: var(--ink-dim); margin-top: 3px; line-height: 1.5; }
+.pv-ev-more > summary { cursor: pointer; font-size: 12px; color: var(--accent-ion); padding: 8px 0 4px; }
