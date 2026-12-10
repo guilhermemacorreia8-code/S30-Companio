@@ -1955,3 +1955,7 @@ label.fs-slider[hidden] { display: none; }
 /* Lua: aviso de data que não bate com a fase */
 .mn-datefix { margin: 12px 0; padding: 12px 14px; border-radius: 10px; background: rgba(232,179,90,.08); border: 1px solid rgba(232,179,90,.4); font-size: 14px; line-height: 1.5; }
 .mn-datefix__btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+/* plano: ponto de observação escolhido */
+.pv-view-note { font-size: 12px; color: var(--ink-dim); margin: -2px 0 8px; }
+.pv-view-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 10px; padding: 10px 12px; border-radius: 10px; background: rgba(90,169,232,.08); border: 1px solid rgba(90,169,232,.35); font-size: 13px; line-height: 1.5; }
+.pv-view-offer span { flex: 1 1 260px; }

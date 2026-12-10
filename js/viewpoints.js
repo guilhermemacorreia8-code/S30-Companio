@@ -38,6 +38,8 @@ window.ViewpointsView = (function () {
     stopSensor();
     const locations = window.Locations.getAll();
     let loc = window.Locations.getActive() || locations[0] || null;
+    // GPS não guarda pontos: edita o local salvo mais próximo
+    if (loc && loc.isGps) loc = (loc.nearId && locations.find((l) => l.id === loc.nearId)) || null;
     if (!loc) {
       root.innerHTML = `
         <div class="detail-view planner-view">

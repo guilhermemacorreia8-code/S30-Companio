@@ -46,6 +46,13 @@ window.PlannerView = (function () {
 
   const VIEW_KEY = 's30-plan-view-';
 
+  // pontos medidos em casa (azimute da esquerda → direita no sentido horário; altura mínima)
+  const HOME_VIEWS = [
+    { id: 'vp_janela_quarto', name: 'Janela do quarto', segments: [{ azFrom: 0, azTo: 40, altMin: 30, altMax: 90 }] },
+    { id: 'vp_sacada', name: 'Sacada', segments: [{ azFrom: 330, azTo: 52, altMin: 40, altMax: 90 }] },
+  ];
+  const segTxt = (s) => `${s.azFrom}°→${s.azTo}°, altura ≥ ${s.altMin}°`;
+
   /** Ponto de observação escolhido pra este local (null = céu aberto). */
   function currentView(place) {
     if (!place || place.gps || !place.views || !place.views.length) return null;
@@ -184,21 +191,29 @@ window.PlannerView = (function () {
             ${[20, 25, 30, 40].map((a) => `<option value="${a}" ${state.minAlt === a ? 'selected' : ''}>mín. ${a}°</option>`).join('')}
           </select>
         </div>
-        ${place && !place.gps ? viewChipsHtml(place) : ''}
+        ${place ? viewChipsHtml(place) : ''}
         ${place && place.gps && !place.nearId ? `<div class="pv-gps-note">Posição: ${place.lat.toFixed(3)}°, ${place.lon.toFixed(3)}° <button class="btn-secondary pv-inline" data-pv="savegps">Salvar como local</button></div>` : ''}
       </div>`;
   }
 
   function viewChipsHtml(place) {
-    const views = place.views || [];
+    const views = place.gps ? [] : (place.views || []);
     const active = currentView(place);
+    const missing = HOME_VIEWS.filter((h) => !views.some((v) => v.id === h.id || v.name.trim().toLowerCase() === h.name.toLowerCase()));
     return `
       <div class="pv-days pv-views">
         <span class="pv-views__label">Fotografar de:</span>
-        <button class="chip ${!active ? 'is-active' : ''}" data-pv-view="">🌌 Céu aberto</button>
-        ${views.map((v) => `<button class="chip ${active && active.id === v.id ? 'is-active' : ''}" data-pv-view="${esc(v.id)}">🏠 ${esc(v.name)}</button>`).join('')}
-        <button class="chip" data-pv="viewpoints">${views.length ? '⚙ Pontos' : '+ Janela / sacada'}</button>
-      </div>`;
+        <button class="chip ${!active ? 'is-active' : ''}" data-pv-view="">🌌 Céu livre</button>
+        ${views.map((v) => `<button class="chip ${active && active.id === v.id ? 'is-active' : ''}" data-pv-view="${esc(v.id)}" title="${esc((v.segments || []).map(segTxt).join(' + '))}">${/sacada/i.test(v.name) ? '🏙' : /janela/i.test(v.name) ? '🪟' : '🏠'} ${esc(v.name)}</button>`).join('')}
+        <button class="chip" data-pv="viewpoints">${views.length ? '⚙ Pontos' : '+ Outro ponto'}</button>
+      </div>
+      ${active ? `<div class="pv-view-note">Só entram alvos e horários dentro de: ${esc(active.segments.map(segTxt).join(' + '))}.</div>` : ''}
+      ${missing.length ? `
+        <div class="pv-view-offer">
+          <span>${place.gps ? 'Pra usar a janela e a sacada, este lugar precisa ser salvo como local (ex.: Casa).' : 'Criar os seus pontos de casa?'}
+            ${missing.map((h) => `<strong>${esc(h.name)}</strong> (${esc(h.segments.map(segTxt).join(' + '))})`).join(' e ')}</span>
+          <button class="btn-primary pv-inline" data-pv="homeviews">${place.gps ? 'Salvar como Casa e criar' : 'Criar'}</button>
+        </div>` : ''}`;
   }
 
   function nightHtml(night) {
@@ -402,6 +417,28 @@ window.PlannerView = (function () {
       else localStorage.removeItem(VIEW_KEY + place.id);
       rerender();
     }));
+    const hv = root.querySelector('[data-pv="homeviews"]');
+    if (hv) hv.addEventListener('click', () => {
+      let id = place.id;
+      if (place.gps) {
+        const name = prompt('Nome deste local:', 'Casa');
+        if (!name || !name.trim()) return;
+        const here = window.Locations.gpsLocation();
+        if (!here) return;
+        // continua no GPS: com o local salvo a menos de 10 km, o plano passa a usar ele (e os pontos)
+        window.Locations.add({ name: name.trim(), lat: here.lat, lon: here.lon });
+        const saved = window.Locations.getAll().filter((l) => l.name === name.trim()).pop();
+        if (!saved) return;
+        id = saved.id;
+      }
+      const loc = window.Locations.getAll().find((l) => l.id === id);
+      if (!loc) return;
+      const views = (loc.views || []).slice();
+      HOME_VIEWS.forEach((h) => { if (!views.some((v) => v.id === h.id || v.name.trim().toLowerCase() === h.name.toLowerCase())) views.push(JSON.parse(JSON.stringify(h))); });
+      window.Locations.update(id, { views });
+      if (ctx.onViewsSaved) ctx.onViewsSaved(); else if (ctx.onLocationChanged) ctx.onLocationChanged();
+      rerender();
+    });
     const vpBtn = root.querySelector('[data-pv="viewpoints"]');
     if (vpBtn) vpBtn.addEventListener('click', () => { location.hash = '#/viewpoints'; });
 

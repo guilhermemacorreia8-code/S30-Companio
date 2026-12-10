@@ -401,6 +401,7 @@ python3 -m http.server 8000</pre>
         if (syncReady()) triggerSync({ interactive: false }); // leva o alvo novo pros outros aparelhos
       },
       onManageLocations: () => openLocationManager(),
+      onViewsSaved: () => { renderSidebarStats(); if (syncReady()) triggerSync({ interactive: false }); },
       onLocationChanged: () => renderSidebarStats(),
     });
   }
