@@ -149,9 +149,10 @@ window.Solar = (function () {
 
   // imagens da SDO (Helioviewer): HMI = luz visível (como o filtro branco), AIA 304 = cromosfera, AIA 171 = coroa
   const SDO = { hmi: { id: 18, name: 'Luz visível (SDO/HMI)' }, a304: { id: 13, name: 'Ultravioleta 304 Å: cromosfera' }, a171: { id: 10, name: 'Ultravioleta 171 Å: coroa' } };
-  function sdoUrl(date, kind, size) {
+  /** fieldArcsec: largura do campo em ″ (padrão ~2150″; o Sol tem ~1890–1955″ — passe o diâmetro pra recortar só o disco). */
+  function sdoUrl(date, kind, size, fieldArcsec) {
     const s = size || 720;
-    const scale = (2150 / s).toFixed(3); // campo ~2150″ (o Sol tem ~1920″)
+    const scale = ((fieldArcsec || 2150) / s).toFixed(3);
     const iso = new Date(date).toISOString().replace(/\.\d+Z$/, 'Z');
     return `https://api.helioviewer.org/v2/takeScreenshot/?date=${iso}&imageScale=${scale}&layers=%5B${SDO[kind].id},1,100%5D&x0=0&y0=0&width=${s}&height=${s}&display=true&watermark=false`;
   }

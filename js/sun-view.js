@@ -158,6 +158,87 @@ window.SunView = (function () {
 
   // ---------- ficha ----------
 
+  /** SDO recortada no disco: luz visível justa no limbo; ultravioleta com folga pras protuberâncias. */
+  function sdoCrop(when, kind, st) {
+    const diam = (st && st.diamArcmin ? st.diamArcmin : 32) * 60;
+    return S().sdoUrl(when, kind, 640, diam * (kind === 'hmi' ? 1.01 : 1.12));
+  }
+
+  function loadImage(src) {
+    return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+  }
+
+  /** Acha o disco solar: pixels claros bem acima do fundo → centro e raio (pela área e pela caixa). */
+  function findDisc(im) {
+    const W0 = im.naturalWidth; const H0 = im.naturalHeight;
+    const k = Math.min(1, 900 / Math.max(W0, H0));
+    const w = Math.round(W0 * k); const h = Math.round(H0 * k);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    const L = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < L.length; i++, j += 4) L[i] = (d[j] + d[j + 1] + d[j + 2]) / 3;
+    const s = Array.from(L.filter((_, i) => i % 7 === 0)).sort((a, b) => a - b);
+    const bg = s[Math.floor(s.length * 0.05)]; const top = s[Math.floor(s.length * 0.995)];
+    if (top - bg < 20) return null;
+    const t = bg + 0.2 * (top - bg);
+    let n = 0; let sx = 0; let sy = 0; let x0 = w; let x1 = 0; let y0 = h; let y1 = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (L[y * w + x] <= t) continue;
+      n++; sx += x; sy += y; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (n < 200) return null;
+    const rArea = Math.sqrt(n / Math.PI); const rBox = Math.max(x1 - x0, y1 - y0) / 2;
+    const r = Math.max(rArea, Math.min(rBox, rArea * 1.15)); // manchas tiram um pouco de área; caixa limita
+    let cx = sx / n; let cy = sy / n;
+    if (rBox <= rArea * 1.15) { cx = (x0 + x1) / 2; cy = (y0 + y1) / 2; } // disco inteiro: centro pela caixa (manchas não puxam)
+    return { cx: cx / k, cy: cy / k, r: r / k };
+  }
+
+  /**
+   * Recorta o disco num quadrado redondo. mono: tira o escurecimento do limbo (divide pelo perfil
+   * radial) e estica o contraste — as manchas e fáculas aparecem bem melhor.
+   */
+  function cropDisc(im, disc, mono) {
+    const S2 = 720; const R = disc.r * 1.015;
+    const c = document.createElement('canvas'); c.width = S2; c.height = S2;
+    const g = c.getContext('2d', { willReadFrequently: !!mono });
+    g.save(); g.beginPath(); g.arc(S2 / 2, S2 / 2, S2 / 2, 0, Math.PI * 2); g.clip();
+    g.fillStyle = '#000'; g.fillRect(0, 0, S2, S2);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(im, disc.cx - R, disc.cy - R, 2 * R, 2 * R, 0, 0, S2, S2);
+    g.restore();
+    if (!mono) return c;
+    const id = g.getImageData(0, 0, S2, S2); const d = id.data; const c0 = S2 / 2; const rr = (S2 / 2) / 1.015;
+    const NB = 90; const bins = Array.from({ length: NB }, () => []);
+    const Y = new Float32Array(S2 * S2);
+    for (let y = 0; y < S2; y++) for (let x = 0; x < S2; x++) {
+      const i = y * S2 + x; const j = i * 4;
+      Y[i] = 0.25 * d[j] + 0.55 * d[j + 1] + 0.2 * d[j + 2];
+      const q = Math.hypot(x + 0.5 - c0, y + 0.5 - c0) / rr;
+      if (q < 0.985 && (x + y) % 3 === 0) bins[Math.min(NB - 1, Math.floor(q * NB))].push(Y[i]);
+    }
+    // perfil radial pela mediana alta (as manchas não puxam pra baixo)
+    const prof = bins.map((b) => { if (!b.length) return 0; b.sort((a, b2) => a - b2); return b[Math.floor(b.length * 0.6)]; });
+    for (let i = 1; i < NB; i++) if (!prof[i]) prof[i] = prof[i - 1];
+    for (let y = 0; y < S2; y++) for (let x = 0; x < S2; x++) {
+      const i = y * S2 + x; const j = i * 4;
+      const q = Math.hypot(x + 0.5 - c0, y + 0.5 - c0) / rr;
+      let v = 0;
+      if (q < 1) {
+        const f = Math.min(NB - 1, q * NB); const a = Math.floor(f); const b = Math.min(NB - 1, a + 1);
+        const base = prof[a] + (prof[b] - prof[a]) * (f - a);
+        const flat = base > 1 ? Y[i] / base : 0;          // ~1 na fotosfera, < 1 nas manchas
+        v = Math.max(0, Math.min(1, (flat - 0.45) / (1.12 - 0.45)));
+        v = Math.pow(v, 1.15) * 255;
+        if (q > 0.97) v *= Math.max(0, (1 - q) / 0.03);  // borda suave
+      }
+      d[j] = v; d[j + 1] = v; d[j + 2] = v;
+    }
+    g.putImageData(id, 0, 0);
+    return c;
+  }
+
   function renderPhoto(root, p, ctx) {
     if (heroUrl) { URL.revokeObjectURL(heroUrl); heroUrl = null; }
     if (p.blob instanceof Blob) heroUrl = URL.createObjectURL(p.blob);
@@ -239,11 +320,24 @@ window.SunView = (function () {
         </div>
 
         <div class="panel sn-sdo">
-          <div class="panel__title">Como a sonda SDO (NASA) viu</div>
-          <div class="mn-layers">
-            ${Object.entries(S().SDO).map(([k, v], i) => `<button class="mn-layer ${i === 0 ? 'mn-layer--on' : ''}" data-sdo="${k}">${esc(v.name)}</button>`).join('')}
+          <div class="panel__title">Sua foto × sonda SDO (NASA), no mesmo instante</div>
+          <div class="sn-cmp">
+            <div class="sn-cmp__col">
+              <div class="sn-cmp__head">Sua foto</div>
+              <div class="mn-layers">
+                <button class="mn-layer mn-layer--on" data-mine="color">Colorida</button>
+                <button class="mn-layer" data-mine="mono">Preto e branco (realça manchas)</button>
+              </div>
+              <div class="sn-cmp__disc" id="sn-mine">${img ? '<span class="hint">Recortando o disco…</span>' : '<span class="hint">Sem imagem neste aparelho</span>'}</div>
+            </div>
+            <div class="sn-cmp__col">
+              <div class="sn-cmp__head">SDO (NASA)</div>
+              <div class="mn-layers">
+                ${Object.entries(S().SDO).map(([k, v], i) => `<button class="mn-layer ${i === 0 ? 'mn-layer--on' : ''}" data-sdo="${k}">${esc(v.name)}</button>`).join('')}
+              </div>
+              <div class="sn-cmp__disc"><img id="sn-sdo-img" src="${sdoCrop(when, 'hmi', st)}" alt="Imagem da SDO no mesmo instante" loading="lazy"></div>
+            </div>
           </div>
-          <div class="sn-sdo__img"><img id="sn-sdo-img" src="${S().sdoUrl(when, 'hmi', 640)}" alt="Imagem da SDO no mesmo instante" loading="lazy"></div>
           <p class="hint" id="sn-sdo-note">Mesmo instante da sua foto, luz visível como a do filtro solar. Na SDO o norte do Sol fica pra cima; na sua foto ele pode estar girado ou espelhado (o S30 acompanha o céu girando a imagem).</p>
         </div>
 
@@ -267,10 +361,31 @@ window.SunView = (function () {
     const sdoNotes = { hmi: 'Mesmo instante da sua foto, luz visível como a do filtro solar. Na SDO o norte do Sol fica pra cima; na sua foto ele pode estar girado ou espelhado (o S30 acompanha o céu girando a imagem).', a304: 'Ultravioleta: a cromosfera, camada logo acima da superfície. Aparecem as protuberâncias na borda e os filamentos escuros. Invisível pro filtro branco.', a171: 'Ultravioleta extremo: a coroa a ~1 milhão de °C. Os arcos brilhantes são campos magnéticos saindo das regiões ativas.' };
     root.querySelectorAll('[data-sdo]').forEach((b) => b.addEventListener('click', () => {
       root.querySelectorAll('[data-sdo]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
-      root.querySelector('#sn-sdo-img').src = S().sdoUrl(when, b.dataset.sdo, 640);
+      root.querySelector('#sn-sdo-img').src = sdoCrop(when, b.dataset.sdo, st);
       root.querySelector('#sn-sdo-note').textContent = sdoNotes[b.dataset.sdo];
     }));
     loadCycle(root.querySelector('#sn-cycle'), when);
+
+    // sua foto recortada no disco, colorida ou em P&B realçando as manchas
+    const mineBox = root.querySelector('#sn-mine');
+    if (img) {
+      const views = {};
+      const showMine = (mode) => {
+        if (!views[mode]) return;
+        mineBox.innerHTML = ''; mineBox.appendChild(views[mode]);
+      };
+      loadImage(img).then((im) => {
+        const disc = findDisc(im);
+        if (!disc) { mineBox.innerHTML = '<span class="hint">Não achei o disco do Sol nesta foto.</span>'; return; }
+        views.color = cropDisc(im, disc, false);
+        views.mono = cropDisc(im, disc, true);
+        showMine(root.querySelector('[data-mine].mn-layer--on').dataset.mine);
+      }).catch(() => { mineBox.innerHTML = '<span class="hint">Não consegui abrir a foto.</span>'; });
+      root.querySelectorAll('[data-mine]').forEach((b) => b.addEventListener('click', () => {
+        root.querySelectorAll('[data-mine]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
+        showMine(b.dataset.mine);
+      }));
+    }
 
     // regiões: usa as guardadas; se não houver e a foto for recente, busca e guarda (a NOAA apaga depois de ~30 dias)
     const regBox = root.querySelector('#sn-regions');
