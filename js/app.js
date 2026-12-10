@@ -324,7 +324,6 @@ python3 -m http.server 8000</pre>
     if (hash === '#/plan' || hash === '#/viewpoints') id = 'btn-view-plan';
     else if (hash === '#/coverage') id = 'btn-view-coverage';
     else if (hash === '#/dashboard') id = 'btn-view-dashboard';
-    else if (hash === '#/skymap') id = 'btn-view-skymap';
     else if (hash === '#/studio') id = 'btn-view-studio';
     else if (/^#\/photometry/.test(hash)) id = 'btn-view-photometry';
     else if (hash === '#/landscapes' || /^#\/mw\//.test(hash)) id = 'btn-view-landscapes';
@@ -380,7 +379,6 @@ python3 -m http.server 8000</pre>
     if (hash === '#/sun' || hash === '#/object/SOL') { if (hash !== '#/sun') history.replaceState(null, '', '#/sun'); renderSunView(); return; }
     const sn = hash.match(SUN_ROUTE);
     if (sn) { renderSunPhoto(Number(sn[1])); return; }
-    if (hash === '#/skymap') { renderSkymapView(); return; }
     if (hash === '#/studio') { window.FlyStudio.render(document.getElementById('app-root')); return; }
     if (/^#\/photometry(\/|$)/.test(hash)) { renderPhotometryView(); return; }
     const match = hash.match(/^#\/object\/(.+)$/);
@@ -559,15 +557,6 @@ python3 -m http.server 8000</pre>
         await refreshData();
         location.hash = '#/moon';
       },
-    });
-  }
-
-  function renderSkymapView() {
-    const deepSkyObjects = allObjects.filter((o) => o.type !== 'planeta' && o.type !== 'paisagem');
-    window.UI.renderSkymap(deepSkyObjects, photosByObject);
-    document.getElementById('btn-back').addEventListener('click', () => { location.hash = '#/'; });
-    document.querySelectorAll('.skymap-dot').forEach((el) => {
-      el.addEventListener('click', () => { location.hash = `#/object/${encodeURIComponent(el.dataset.objectId)}`; });
     });
   }
 
@@ -892,7 +881,6 @@ python3 -m http.server 8000</pre>
     document.getElementById('btn-view-moon').addEventListener('click', () => { location.hash = '#/moon'; });
     document.getElementById('btn-view-sun').addEventListener('click', () => { location.hash = '#/sun'; });
     document.getElementById('btn-view-deep').addEventListener('click', () => { location.hash = '#/deep'; });
-    document.getElementById('btn-view-skymap').addEventListener('click', () => { location.hash = '#/skymap'; });
     document.getElementById('btn-view-studio').addEventListener('click', () => { location.hash = '#/studio'; });
     document.getElementById('btn-view-photometry').addEventListener('click', () => { location.hash = '#/photometry'; });
 
