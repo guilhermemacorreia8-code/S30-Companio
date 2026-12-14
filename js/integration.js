@@ -50,14 +50,84 @@ window.Integration = (function () {
     return active ? active.name : null;
   }
 
-  /** Bortle de uma sessão: pelo nome do local gravado na foto; se não achar, o de casa. */
+  // ---- qual local salvo é o da foto ----
+
+  /** Palavras que não identificam um lugar ("Deserto do Atacama" → só "atacama"). */
+  const GENERIC = new Set(('de do da dos das e em no na o a the of el la los las san sao santa santo st ' +
+    'deserto desierto cidade city parque park serra sierra praia vale valle monte mount pico morro lago lagoa ilha isla ' +
+    'fazenda sitio chacara rancho campo campos estrada rodovia regiao centro casa home bairro distrito ' +
+    'observatorio observatory mirante sp rj mg pr sc rs ba go mt ms es chile brasil brazil argentina').split(' '));
+
+  function tokens(name) {
+    return String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !GENERIC.has(w));
+  }
+
+  function kmBetween(aLat, aLon, bLat, bLon) {
+    const r = Math.PI / 180;
+    const h = Math.sin((bLat - aLat) * r / 2) ** 2 + Math.cos(aLat * r) * Math.cos(bLat * r) * Math.sin((bLon - aLon) * r / 2) ** 2;
+    return 2 * 6371 * Math.asin(Math.sqrt(h));
+  }
+
+  /** Graus de um valor FITS/EXIF: número, "-23.5" ou "-23 39 58". */
+  function deg(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string' || !v.trim()) return null;
+    const parts = v.trim().replace(/[°'"dms:]/g, ' ').split(/\s+/).map(Number);
+    if (parts.some((x) => !Number.isFinite(x))) return null;
+    const sign = /^-/.test(v.trim()) ? -1 : 1;
+    return sign * (Math.abs(parts[0]) + (parts[1] || 0) / 60 + (parts[2] || 0) / 3600);
+  }
+
+  /** Posição gravada na foto (GPS do EXIF ou cabeçalho FITS), ou null. */
+  function photoCoords(p) {
+    const x = p.exifRaw || {};
+    if (Number.isFinite(x.gpsLat) && Number.isFinite(x.gpsLon)) return { lat: x.gpsLat, lon: x.gpsLon };
+    const h = p.fits || {};
+    const lat = deg(h.SITELAT != null ? h.SITELAT : h['LAT-OBS'] != null ? h['LAT-OBS'] : h['OBSGEO-B']);
+    const lon = deg(h.SITELONG != null ? h.SITELONG : h['LONG-OBS'] != null ? h['LONG-OBS'] : h['OBSGEO-L']);
+    return lat != null && lon != null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat || lon) ? { lat, lon } : null;
+  }
+
+  /**
+   * Local salvo que corresponde à foto: 1) pela posição gravada (até 30 km);
+   * 2) pelo nome igual; 3) pelo nome parecido — as palavras que identificam o lugar
+   * de um nome estão todas no outro ("Deserto do Atacama" ↔ "San Pedro de Atacama").
+   * Se o nome parecido servir pra mais de um local, não arrisca.
+   */
+  function locationForPhoto(p) {
+    if (!window.Locations) return null;
+    const locs = window.Locations.getAll();
+    const c = photoCoords(p);
+    if (c) {
+      let best = null;
+      locs.forEach((l) => {
+        if (!Number.isFinite(l.lat) || !Number.isFinite(l.lon)) return;
+        const d = kmBetween(c.lat, c.lon, l.lat, l.lon);
+        if (d <= 30 && (!best || d < best.d)) best = { l, d };
+      });
+      if (best) return { loc: best.l, by: 'posição' };
+    }
+    const raw = (p.location || '').trim().toLowerCase();
+    if (!raw) return null;
+    const exact = locs.find((l) => l.name.trim().toLowerCase() === raw);
+    if (exact) return { loc: exact, by: 'nome' };
+    const tp = tokens(raw);
+    if (!tp.length) return null;
+    const hits = locs.filter((l) => {
+      const tl = tokens(l.name);
+      if (!tl.length) return false;
+      const [small, big] = tp.length <= tl.length ? [tp, tl] : [tl, tp];
+      return small.every((w) => big.includes(w));
+    });
+    return hits.length === 1 ? { loc: hits[0], by: 'nome parecido' } : null;
+  }
+
+  /** Bortle de uma sessão: o local salvo que casa com a foto; se nenhum casar, o de casa. */
   function bortleForPhoto(p) {
     if (clampBortle(p.bortle)) return { bortle: clampBortle(p.bortle), known: true };
-    const name = (p.location || '').trim().toLowerCase();
-    if (name && window.Locations) {
-      const loc = window.Locations.getAll().find((l) => l.name.trim().toLowerCase() === name);
-      if (loc && clampBortle(loc.bortle)) return { bortle: clampBortle(loc.bortle), known: true };
-    }
+    const m = locationForPhoto(p);
+    if (m && clampBortle(m.loc.bortle)) return { bortle: clampBortle(m.loc.bortle), known: true, place: m.loc.name, by: m.by };
     return { bortle: homeBortle(), known: false };
   }
 
@@ -127,5 +197,5 @@ window.Integration = (function () {
     };
   }
 
-  return { SKY_MAG, BORTLE_LABEL, clampBortle, skyFactor, homeBortle, bortleForPhoto, targetsFor, progress, usesDuoBand };
+  return { SKY_MAG, BORTLE_LABEL, clampBortle, skyFactor, homeBortle, bortleForPhoto, locationForPhoto, targetsFor, progress, usesDuoBand };
 })();

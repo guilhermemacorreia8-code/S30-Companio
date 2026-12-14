@@ -482,7 +482,7 @@ window.InstaView = (function () {
     const aiStatus = root.querySelector('#ig-ai-status');
     root.querySelector('#ig-ai-gear').addEventListener('click', () => { aiCfgOpen = !aiCfgOpen; root.querySelector('#ig-ai-cfg').hidden = !aiCfgOpen; });
     root.querySelector('#ig-ai-save').addEventListener('click', () => {
-      const url = root.querySelector('#ig-ai-url').value.trim(); const key = root.querySelector('#ig-ai-key').value;
+      let url = root.querySelector('#ig-ai-url').value.trim().replace(/\/+$/, ''); if (url && !/^[a-z]+:\/\//i.test(url)) url = 'https://' + url; root.querySelector('#ig-ai-url').value = url; const key = root.querySelector('#ig-ai-key').value;
       if (!/^https:\/\//.test(url) || !key) { aiStatus.textContent = 'Preencha o endereço (https://…) e a senha.'; return; }
       window.ClaudeAI.save(url, key);
       aiCfgOpen = false; root.querySelector('#ig-ai-cfg').hidden = true; aiStatus.textContent = 'Salvo ✓';

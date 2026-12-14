@@ -99,7 +99,7 @@ window.ClaudeAI = (function () {
     const label = go.textContent;
     blk.querySelector('[data-ai-gear]').addEventListener('click', () => { box.hidden = !box.hidden; });
     blk.querySelector('[data-ai-save]').addEventListener('click', () => {
-      const url = blk.querySelector('[data-ai-url]').value.trim(); const key = blk.querySelector('[data-ai-key]').value;
+      let url = blk.querySelector('[data-ai-url]').value.trim().replace(/\/+$/, ''); if (url && !/^[a-z]+:\/\//i.test(url)) url = 'https://' + url; blk.querySelector('[data-ai-url]').value = url; const key = blk.querySelector('[data-ai-key]').value;
       if (!/^https:\/\//.test(url) || !key) { status.textContent = 'Preencha o endereço (https://…) e a senha.'; return; }
       save(url, key); box.hidden = true; status.textContent = 'Salvo ✓';
     });
