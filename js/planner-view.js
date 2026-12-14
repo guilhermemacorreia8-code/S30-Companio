@@ -29,6 +29,7 @@ window.PlannerView = (function () {
     showSuggestions: true,
   };
   let forecastToken = 0;
+  let lastForecast = null; // { key, fc } da noite mostrada
 
   function esc(str) {
     return String(str == null ? '' : str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -141,9 +142,11 @@ window.PlannerView = (function () {
     const visible = typed.filter((e) => state.showLow || (e.verdict !== 'baixo' && e.verdict !== 'nao' && e.verdict !== 'fora'));
     const hidden = typed.length - visible.length;
 
+    const briefKey = [day.toDateString(), place.id || place.name || '', view ? view.name : '', state.minAlt, planIds.join(',')].join('|');
     root.innerHTML = shell(`
       ${controlsHtml(place)}
       ${nightHtml(night)}
+      ${window.AIView ? window.AIView.briefingHtml(briefKey) : ''}
       ${scheduleHtml(schedule, night)}
       ${eventsHtml(evEvals, night, planIds)}
       <div class="panel">
@@ -162,6 +165,42 @@ window.PlannerView = (function () {
 
     wire(root, ctx, place, evals, day);
     loadForecast(root, place, night);
+    if (window.AIView) window.AIView.wireBriefing(root, briefKey, () => briefingData(place, night, view, schedule, typed, evEvals, planIds, day));
+  }
+
+  /** Os números da noite pro resumo da IA (só o que o app já calculou). */
+  async function briefingData(place, night, view, schedule, evals, evEvals, planIds, day) {
+    const nk = place.lat + ',' + place.lon + '|' + (night.darkStart ? night.darkStart.getTime() : '');
+    let fc = lastForecast && lastForecast.key === nk ? lastForecast.fc : null;
+    if (!fc) { try { fc = window.Planner.forecastForNight(await window.Planner.fetchForecast(place.lat, place.lon), night); } catch (e) { fc = null; } }
+    const m = night.moon;
+    const winOf = (e) => (e.usableMinutes ? `${hhmm(e.firstUsable)}–${hhmm(new Date(Math.min(night.darkEnd.getTime(), e.lastUsable.getTime() + window.Planner.STEP_MIN * 60e3)))}` : null);
+    const target = (e) => {
+      const o = e.obj; const p = e.progress || {};
+      const t = { nome: o.commonName, catalogo: o.catalog, tipo: TYPE_LABEL[o.type] || o.type, avaliacaoDoApp: VERDICT[e.verdict] ? VERDICT[e.verdict].label : e.verdict, janelaUtil: winOf(e), minutosUteis: e.usableMinutes || 0, alturaMaxGraus: e.maxAlt, noRoteiro: planIds.includes(o.id) };
+      if (e.moonSep != null && m.illumination >= 15) { t.distanciaDaLuaGraus = e.moonSep; t.impactoDaLua0a1 = Math.round((e.moonImpact || 0) * 100) / 100; }
+      if (e.inCatalog) t.progresso = p.sessions ? (p.targetMinutes ? `${p.minutes} de ${p.targetMinutes} min` : `${p.sessions} sessões`) : 'nunca fotografado';
+      else if (!o.event) t.sugestaoForaDoCatalogo = true;
+      if (o.event) t.evento = o.note;
+      return t;
+    };
+    return {
+      data: day.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }),
+      local: { nome: place.name || 'posição atual', bortle: place.bortle || null, pontoDeObservacao: view ? view.name : null, alturaMinimaGraus: state.minAlt },
+      noite: {
+        porDoSol: hhmm(night.sunset), escuro: `${hhmm(night.darkStart)} → ${hhmm(night.darkEnd)}`, tipoDeEscuro: night.darkKind, minutosDeEscuro: night.darkMinutes, minutosDeEscuroSemLua: m.freeDarkMinutes,
+        lua: { iluminacaoPct: m.illumination, fase: m.phaseName, nasce: m.rise ? hhmm(m.rise) : null, sePoe: m.set ? hhmm(m.set) : null, noCeuANoiteToda: !m.rise && !m.set ? !!m.upAtStart : false },
+      },
+      previsao: fc ? {
+        resumo: WEATHER[fc.verdict] ? WEATHER[fc.verdict].label : fc.verdict, nuvensMediaPct: fc.cloud, horasDeCeuAberto: fc.clearHours,
+        chuvaMaxPct: fc.rainMax, riscoDeOrvalho: !!fc.dewRisk, ventoMaxKmh: fc.windMax,
+        seeing1a5: fc.seeing, transparencia1a5: fc.transp, nuvensAltasPct: fc.high, aerossois: fc.aod,
+        horaAHora: fc.hours.map((h) => `${h.date.getHours()}h: nuvens ${h.cloud}% (baixas ${h.low}%, altas ${h.high}%), chuva ${h.rain}%`),
+      } : 'sem previsão de tempo (sem internet ou noite distante)',
+      roteiroMarcado: schedule.map((s) => ({ alvo: s.eval.obj.commonName, horario: s.start ? `${hhmm(s.start)}–${hhmm(s.end)}` : 'sem horário útil' })),
+      alvos: evals.filter((e) => e.verdict !== 'nao' && e.verdict !== 'fora').slice(0, 16).map(target),
+      eventosDoMomento: evEvals.slice(0, 4).map(target),
+    };
   }
 
   function shell(inner) {
@@ -300,7 +339,9 @@ window.PlannerView = (function () {
     try {
       const hourly = await window.Planner.fetchForecast(place.lat, place.lon);
       if (token !== forecastToken || !el()) return;
-      el().innerHTML = weatherHtml(window.Planner.forecastForNight(hourly, night));
+      const fc = window.Planner.forecastForNight(hourly, night);
+      lastForecast = { key: place.lat + ',' + place.lon + '|' + (night.darkStart ? night.darkStart.getTime() : ''), fc };
+      el().innerHTML = weatherHtml(fc);
     } catch (e) {
       if (token !== forecastToken || !el()) return;
       el().innerHTML = '<span class="pv-muted">Não consegui buscar a previsão de nuvens agora.</span>';

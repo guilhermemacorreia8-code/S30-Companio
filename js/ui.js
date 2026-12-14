@@ -508,7 +508,10 @@ window.UI = (function () {
               <div class="data-row"><span class="data-row__label">Objetos distintos</span><span class="data-row__leader"></span><span class="data-row__value">${y.distinctObjectsCount}</span></div>
               <div class="data-row"><span class="data-row__label">Objetos novos esse ano</span><span class="data-row__leader"></span><span class="data-row__value">${y.newObjectsCount}</span></div>
             </div>
+            <div data-ai-year-slot="${y.year}"></div>
           </div>`).join('')}
+
+        <div data-ai-diary-slot></div>
 
         ${upcoming.length ? `
         <div class="panel">
@@ -718,6 +721,8 @@ window.UI = (function () {
 
         ${isDeepSky ? renderSignalPanel(mainPhotos) : ''}
 
+        ${window.AIView ? window.AIView.sheetHtml(obj) : ''}
+
         <details class="panel ts-about">
           <summary class="panel__title">Sobre ${escapeHtml(obj.commonName)}</summary>
           <div id="wiki-content">
@@ -739,6 +744,7 @@ window.UI = (function () {
     if (comparePhotos.length >= 2) wireCompare(comparePhotos);
     if (canPlan) TS.fillWhen(obj);
     if (isDeepSky) TS.wireFraming(obj, deepRows);
+    if (window.AIView) window.AIView.wireSheet(root(), obj, photos);
     const planBtn = document.getElementById('btn-plan-tonight');
     if (planBtn) planBtn.addEventListener('click', () => {
       const today = new Date();
@@ -989,7 +995,7 @@ window.UI = (function () {
                   ${p.notes ? `<div class="lightbox-caption__notes">${escapeHtml(p.notes)}</div>` : ''}
                 </div>
               </div>
-              <div class="lightbox-actions">${p.objectUrl && !p.isDetail && !p.isLuckyImaging && (!obj || obj.type !== 'paisagem') ? `<button class="lightbox-analyze" id="lightbox-analyze" title="Analisar ruído/sinal">🔬 Analisar</button>` : ''}${p.objectUrl && obj && !['paisagem', 'planeta'].includes(obj.type) && window.SkyAnnotate ? `<button class="lightbox-share" id="lightbox-annotate" title="Marcar os objetos do campo">🏷 Anotar</button>` : ''}${p.objectUrl ? `<button class="lightbox-share" id="lightbox-share" title="Exportar pro Instagram">📤 Compartilhar</button>` : ''}${p.objectUrl && !p.isDetail ? `<button class="lightbox-add-detail" id="lightbox-add-detail" title="Adicionar detalhe desta foto">🔍 Detalhe</button>` : ''}${p.objectUrl ? `<button class="lightbox-download" id="lightbox-download" title="Baixar foto">⬇ Baixar</button>` : ''}<button class="lightbox-edit" id="lightbox-edit" title="Editar metadados">✏ Editar</button><button class="lightbox-delete" id="lightbox-delete" title="Deletar esta foto">🗑</button></div>
+              <div class="lightbox-actions">${p.objectUrl && !p.isDetail && !p.isLuckyImaging && (!obj || obj.type !== 'paisagem') ? `<button class="lightbox-analyze" id="lightbox-analyze" title="Analisar ruído/sinal">🔬 Analisar</button>` : ''}${p.objectUrl && obj && !['paisagem', 'planeta'].includes(obj.type) && window.SkyAnnotate ? `<button class="lightbox-share" id="lightbox-annotate" title="Marcar os objetos do campo">🏷 Anotar</button>` : ''}${p.objectUrl && !p.isDetail && window.AIView ? `<button class="lightbox-share" id="lightbox-critique" title="A IA diz o que ficou bom e o que melhorar">🧐 Crítica</button>` : ''}${p.objectUrl ? `<button class="lightbox-share" id="lightbox-share" title="Exportar pro Instagram">📤 Compartilhar</button>` : ''}${p.objectUrl && !p.isDetail ? `<button class="lightbox-add-detail" id="lightbox-add-detail" title="Adicionar detalhe desta foto">🔍 Detalhe</button>` : ''}${p.objectUrl ? `<button class="lightbox-download" id="lightbox-download" title="Baixar foto">⬇ Baixar</button>` : ''}<button class="lightbox-edit" id="lightbox-edit" title="Editar metadados">✏ Editar</button><button class="lightbox-delete" id="lightbox-delete" title="Deletar esta foto">🗑</button></div>
             </div>
           </div>
           ${photos.length > 1 ? '<button class="lightbox-nav lightbox-nav--next" id="lightbox-next" aria-label="Próxima">›</button>' : ''}
@@ -1040,6 +1046,8 @@ window.UI = (function () {
       }
       const annBtn = document.getElementById('lightbox-annotate');
       if (annBtn) annBtn.addEventListener('click', (e) => { e.stopPropagation(); closeModal(); location.hash = '#/annotate/' + p.id; });
+      const critBtn = document.getElementById('lightbox-critique');
+      if (critBtn) critBtn.addEventListener('click', (e) => { e.stopPropagation(); closeModal(); location.hash = '#/critique/' + p.id; });
       if (p.objectUrl) {
         document.getElementById('lightbox-share').addEventListener('click', (e) => {
           e.stopPropagation();

@@ -33,35 +33,16 @@ window.InstaView = (function () {
   let aiMsg = ''; let aiBusy = false; let aiCfgOpen = false;
 
   // ---------- legenda com IA (Worker do usuário no Cloudflare; ver IA-LEGENDAS-SETUP.md) ----------
-  const AI_STORE = 's30-ai';
-  function aiCfg() { try { return JSON.parse(localStorage.getItem(AI_STORE)) || {}; } catch (e) { return {}; } }
-  function aiReady() { const c = aiCfg(); return !!(c.url && c.key); }
-
-  function thumbDataUrl() {
-    if (!src) return null;
-    const k = Math.min(1, 768 / Math.max(src.width, src.height));
-    const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
-    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.82);
-  }
+  const aiCfg = () => window.ClaudeAI.cfg();
+  const aiReady = () => window.ClaudeAI.ready();
 
   async function aiCaption(p, obj) {
-    const c = aiCfg();
     const f = facts(p, obj);
     const wiki = obj && obj.wikiExtract && (!window.Wiki || window.Wiki.isAstro(obj.wikiExtract)) ? obj.wikiExtract : '';
     const objects = annot && annot.id === p.id && annot.data ? annot.data.objs.slice(0, 10).map((o) => o.label) : [];
-    const body = {
-      tone: st.tone,
-      facts: { name: f.name, cat: f.cat, type: f.type, constellation: f.constellation, date: f.date, exp: f.exp, filter: f.filter, gain: p.gain, place: f.place, extra: f.extra, objects, wiki },
-      image: thumbDataUrl(),
-    };
-    let r;
-    try {
-      r = await fetch(c.url.replace(/\/+$/, ''), { method: 'POST', headers: { 'content-type': 'application/json', 'x-app-key': c.key }, body: JSON.stringify(body) });
-    } catch (e) { throw new Error('Não consegui falar com o Worker. Confira o endereço e a internet.'); }
-    const data = await r.json().catch(() => null);
-    if (!r.ok || !data || !data.caption) throw new Error((data && data.error) || ('Erro HTTP ' + r.status));
-    return data.caption + (st.tags ? '\n\n' + hashtags(f, obj) : '');
+    const data = { name: f.name, cat: f.cat, type: f.type, constellation: f.constellation, date: f.date, exp: f.exp, filter: f.filter, gain: p.gain, place: f.place, extra: f.extra, objects, wiki };
+    const text = await window.ClaudeAI.call('legenda', data, { tone: st.tone, image: src ? window.ClaudeAI.imageFromCanvas(src, 768) : null });
+    return text + (st.tags ? '\n\n' + hashtags(f, obj) : '');
   }
 
   function load() {
@@ -503,7 +484,7 @@ window.InstaView = (function () {
     root.querySelector('#ig-ai-save').addEventListener('click', () => {
       const url = root.querySelector('#ig-ai-url').value.trim(); const key = root.querySelector('#ig-ai-key').value;
       if (!/^https:\/\//.test(url) || !key) { aiStatus.textContent = 'Preencha o endereço (https://…) e a senha.'; return; }
-      localStorage.setItem(AI_STORE, JSON.stringify({ url, key }));
+      window.ClaudeAI.save(url, key);
       aiCfgOpen = false; root.querySelector('#ig-ai-cfg').hidden = true; aiStatus.textContent = 'Salvo ✓';
     });
     root.querySelector('#ig-ai').addEventListener('click', async () => {

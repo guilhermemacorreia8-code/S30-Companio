@@ -386,6 +386,8 @@ python3 -m http.server 8000</pre>
     if (hash === '#/studio') { window.FlyStudio.render(document.getElementById('app-root')); return; }
     if (/^#\/photometry(\/|$)/.test(hash)) { renderPhotometryView(); return; }
     if (hash === '#/iss') { window.IssView.render(document.getElementById('app-root')); return; }
+    const cr = hash.match(/^#\/critique\/(.+)$/);
+    if (cr) { window.AIView.renderCritique(document.getElementById('app-root'), { getObjects: () => allObjects, getPhotosByObject: () => photosByObject }, decodeURIComponent(cr[1])); return; }
     const an = hash.match(/^#\/annotate\/(.+)$/);
     if (an) { window.SkyAnnotate.render(document.getElementById('app-root'), { getObjects: () => allObjects, getPhotosByObject: () => photosByObject }, decodeURIComponent(an[1])); return; }
     const ig = hash.match(/^#\/insta(?:\/(.+))?$/);
@@ -586,6 +588,7 @@ python3 -m http.server 8000</pre>
   function renderDashboardView() {
     window.UI.renderYearlyDashboard(computeYearlyStats());
     document.getElementById('btn-back').addEventListener('click', () => { location.hash = '#/'; });
+    if (window.AIView) window.AIView.wireDashboard(document.getElementById('app-root'), { getObjects: () => allObjects, getPhotosByObject: () => photosByObject });
   }
 
   function computeCoverage() {
