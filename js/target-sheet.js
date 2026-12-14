@@ -103,13 +103,13 @@ window.TargetSheet = (function () {
     return `
       <div class="panel ts-progress">
         <div class="panel__title">Integração <span class="ts-level ts-level--${L.cls}">${L.label}</span></div>
-        <div class="ts-progress__big">${dur(prog.eqMinutes)} <span>de ${dur(t.good)} no seu céu</span></div>
+        <div class="ts-progress__big">${dur(prog.rawMinutes)} <span>fotografadas${converted ? `, que valem <strong>${dur(prog.eqMinutes)}</strong> no céu de casa` : ` de ${dur(t.good)} pra um bom resultado`}</span></div>
+        ${converted ? `<p class="ts-progress__note">Céu mais escuro rende mais por minuto: o app converte cada sessão pro céu de ${where}. A barra e a meta (bom: ${dur(t.good)}) usam esse tempo convertido.</p>` : ''}
         <div class="ts-bar">
           <div class="ts-bar__fill ts-bar__fill--${L.cls}" style="width:${pctOf(prog.eqMinutes)}%"></div>
           ${[['mín.', t.min], ['bom', t.good], ['excelente', t.great]].map(([k, m]) => `<div class="ts-bar__mark" style="left:${pctOf(m)}%"><span>${k}<br>${dur(m)}</span></div>`).join('')}
         </div>
         <p class="ts-progress__next">${next}</p>
-        ${converted ? `<p class="ts-progress__note">Você fotografou ${dur(prog.rawMinutes)} no total; sessões em céu mais escuro valem mais, então equivalem a ${dur(prog.eqMinutes)} no céu de ${where}.</p>` : ''}
         ${prog.series.length >= 2 ? cumulativeChart(prog) : ''}
         ${prog.byLocation.length ? `
           <div class="ts-locs">

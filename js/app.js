@@ -15,6 +15,7 @@ window.App = (function () {
     try {
       await window.Catalog.seedIfEmpty();
       try { if (await window.Catalog.fixSeed()) setTimeout(kickSync, 4000); } catch (e) { /* segue */ }
+      try { if (await window.Catalog.fillMissing()) setTimeout(kickSync, 4000); } catch (e) { /* segue */ }
       await window.DB.dedupePhotos();
       await refreshData();
       wireGlobalEvents();

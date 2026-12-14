@@ -53,6 +53,35 @@ window.Catalog = (function () {
     return changed;
   }
 
+  const empty = (v) => v == null || v === '' || v === '—';
+
+  /**
+   * Completa alvos sem coordenadas/tamanho/constelação/magnitude com o catálogo de
+   * referência (ObjectMatch), procurando pelo catálogo, pelo nome e pelo id
+   * ("HELIX" → NGC 7293). Só preenche campos vazios; nome, tipo e o que você
+   * escreveu ficam como estão. Devolve quantos alvos mudaram.
+   */
+  async function fillMissing() {
+    if (!window.ObjectMatch) return 0;
+    const all = await window.DB.getAllObjects();
+    let n = 0;
+    for (const o of all) {
+      if (['planeta', 'paisagem'].includes(o.type) || ['SOL', 'LUA'].includes(o.id)) continue;
+      if (!['ra', 'dec', 'constellation', 'sizeArcmin', 'magnitude'].some((k) => empty(o[k]))) continue;
+      let ref = null;
+      for (const q of [o.catalog, o.commonName, o.id]) { if (!empty(q) && (ref = window.ObjectMatch.lookup(String(q)))) break; }
+      if (!ref) continue;
+      const r = window.ObjectMatch.objectFromRef(ref);
+      const upd = {};
+      ['ra', 'dec', 'constellation', 'sizeArcmin', 'magnitude'].forEach((k) => { if (empty(o[k]) && !empty(r[k])) upd[k] = r[k]; });
+      if (empty(o.catalog) && !empty(r.catalog)) upd.catalog = r.catalog;
+      if (!Object.keys(upd).length) continue;
+      await window.DB.upsertObject({ ...o, ...upd });
+      n++;
+    }
+    return n;
+  }
+
   function seedIfEmpty() {
     return window.DB.getAllObjects().then((existing) => {
       if (existing.length > 0) return;
@@ -199,5 +228,5 @@ window.Catalog = (function () {
     return Math.round((sizeArcmin / S30_FOV_ARCMIN.height) * 100);
   }
 
-  return { SEED, seedIfEmpty, fixSeed, findById, createCustomObject, resolveOrCreate, deleteObject, mergeObjects,getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
+  return { SEED, seedIfEmpty, fixSeed, fillMissing, findById, createCustomObject, resolveOrCreate, deleteObject, mergeObjects,getExposureTarget, getReferenceMinutes, S30_FOV_ARCMIN, getFovFillPercent };
 })();
