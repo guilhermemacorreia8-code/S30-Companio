@@ -386,6 +386,8 @@ python3 -m http.server 8000</pre>
     if (hash === '#/studio') { window.FlyStudio.render(document.getElementById('app-root')); return; }
     if (/^#\/photometry(\/|$)/.test(hash)) { renderPhotometryView(); return; }
     if (hash === '#/iss') { window.IssView.render(document.getElementById('app-root')); return; }
+    const an = hash.match(/^#\/annotate\/(.+)$/);
+    if (an) { window.SkyAnnotate.render(document.getElementById('app-root'), { getObjects: () => allObjects, getPhotosByObject: () => photosByObject }, decodeURIComponent(an[1])); return; }
     const ig = hash.match(/^#\/insta(?:\/(.+))?$/);
     if (ig) { window.InstaView.render(document.getElementById('app-root'), { getObjects: () => allObjects, getPhotosByObject: () => photosByObject }, ig[1] ? decodeURIComponent(ig[1]) : null); return; }
     const match = hash.match(/^#\/object\/(.+)$/);

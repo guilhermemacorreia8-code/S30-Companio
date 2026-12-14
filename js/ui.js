@@ -989,7 +989,7 @@ window.UI = (function () {
                   ${p.notes ? `<div class="lightbox-caption__notes">${escapeHtml(p.notes)}</div>` : ''}
                 </div>
               </div>
-              <div class="lightbox-actions">${p.objectUrl && !p.isDetail && !p.isLuckyImaging && (!obj || obj.type !== 'paisagem') ? `<button class="lightbox-analyze" id="lightbox-analyze" title="Analisar ruído/sinal">🔬 Analisar</button>` : ''}${p.objectUrl ? `<button class="lightbox-share" id="lightbox-share" title="Exportar pro Instagram">📤 Compartilhar</button>` : ''}${p.objectUrl && !p.isDetail ? `<button class="lightbox-add-detail" id="lightbox-add-detail" title="Adicionar detalhe desta foto">🔍 Detalhe</button>` : ''}${p.objectUrl ? `<button class="lightbox-download" id="lightbox-download" title="Baixar foto">⬇ Baixar</button>` : ''}<button class="lightbox-edit" id="lightbox-edit" title="Editar metadados">✏ Editar</button><button class="lightbox-delete" id="lightbox-delete" title="Deletar esta foto">🗑</button></div>
+              <div class="lightbox-actions">${p.objectUrl && !p.isDetail && !p.isLuckyImaging && (!obj || obj.type !== 'paisagem') ? `<button class="lightbox-analyze" id="lightbox-analyze" title="Analisar ruído/sinal">🔬 Analisar</button>` : ''}${p.objectUrl && obj && !['paisagem', 'planeta'].includes(obj.type) && window.SkyAnnotate ? `<button class="lightbox-share" id="lightbox-annotate" title="Marcar os objetos do campo">🏷 Anotar</button>` : ''}${p.objectUrl ? `<button class="lightbox-share" id="lightbox-share" title="Exportar pro Instagram">📤 Compartilhar</button>` : ''}${p.objectUrl && !p.isDetail ? `<button class="lightbox-add-detail" id="lightbox-add-detail" title="Adicionar detalhe desta foto">🔍 Detalhe</button>` : ''}${p.objectUrl ? `<button class="lightbox-download" id="lightbox-download" title="Baixar foto">⬇ Baixar</button>` : ''}<button class="lightbox-edit" id="lightbox-edit" title="Editar metadados">✏ Editar</button><button class="lightbox-delete" id="lightbox-delete" title="Deletar esta foto">🗑</button></div>
             </div>
           </div>
           ${photos.length > 1 ? '<button class="lightbox-nav lightbox-nav--next" id="lightbox-next" aria-label="Próxima">›</button>' : ''}
@@ -1038,6 +1038,8 @@ window.UI = (function () {
           lensWrap.addEventListener('mouseleave', () => { lens.style.display = 'none'; });
         }
       }
+      const annBtn = document.getElementById('lightbox-annotate');
+      if (annBtn) annBtn.addEventListener('click', (e) => { e.stopPropagation(); closeModal(); location.hash = '#/annotate/' + p.id; });
       if (p.objectUrl) {
         document.getElementById('lightbox-share').addEventListener('click', (e) => {
           e.stopPropagation();

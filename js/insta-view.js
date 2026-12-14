@@ -21,15 +21,48 @@ window.InstaView = (function () {
     spin: { label: 'Giro lento', hint: 'Gira um pouquinho, como o céu girando.' },
     reveal: { label: 'Revelar', hint: 'A imagem surge do escuro, como no empilhamento.' },
   };
-  const INFO = { nome: 'Nome', catalogo: 'Catálogo e tipo', data: 'Data', exposicao: 'Exposição', local: 'Local', equip: 'Equipamento', handle: 'Seu @' };
+  const INFO = { objetos: 'Objetos marcados', nome: 'Nome', catalogo: 'Catálogo e tipo', data: 'Data', exposicao: 'Exposição', local: 'Local', equip: 'Equipamento', handle: 'Seu @' };
   const TONES = { curiosa: 'Curiosa', tecnica: 'Técnica', curta: 'Curta' };
   const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 
-  const DEF = { format: '4:5', fit: 'fill', style: 'faixa', anim: 'none', dur: 8, tone: 'curiosa', tags: true, handle: '@monte.universo', info: { nome: true, catalogo: true, data: true, exposicao: true, local: true, equip: true, handle: true } };
+  const DEF = { format: '4:5', fit: 'fill', style: 'faixa', anim: 'none', dur: 8, tone: 'curiosa', tags: true, handle: '@monte.universo', info: { objetos: true, nome: true, catalogo: true, data: true, exposicao: true, local: true, equip: true, handle: true } };
   let st = load();
   let view = { zoom: 1, fx: 0.5, fy: 0.5 }; // por foto
   let src = null; let srcId = null; let caption = ''; let captionEdited = false;
   let busy = null; let playing = 0;
+  let aiMsg = ''; let aiBusy = false; let aiCfgOpen = false;
+
+  // ---------- legenda com IA (Worker do usuário no Cloudflare; ver IA-LEGENDAS-SETUP.md) ----------
+  const AI_STORE = 's30-ai';
+  function aiCfg() { try { return JSON.parse(localStorage.getItem(AI_STORE)) || {}; } catch (e) { return {}; } }
+  function aiReady() { const c = aiCfg(); return !!(c.url && c.key); }
+
+  function thumbDataUrl() {
+    if (!src) return null;
+    const k = Math.min(1, 768 / Math.max(src.width, src.height));
+    const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.82);
+  }
+
+  async function aiCaption(p, obj) {
+    const c = aiCfg();
+    const f = facts(p, obj);
+    const wiki = obj && obj.wikiExtract && (!window.Wiki || window.Wiki.isAstro(obj.wikiExtract)) ? obj.wikiExtract : '';
+    const objects = annot && annot.id === p.id && annot.data ? annot.data.objs.slice(0, 10).map((o) => o.label) : [];
+    const body = {
+      tone: st.tone,
+      facts: { name: f.name, cat: f.cat, type: f.type, constellation: f.constellation, date: f.date, exp: f.exp, filter: f.filter, gain: p.gain, place: f.place, extra: f.extra, objects, wiki },
+      image: thumbDataUrl(),
+    };
+    let r;
+    try {
+      r = await fetch(c.url.replace(/\/+$/, ''), { method: 'POST', headers: { 'content-type': 'application/json', 'x-app-key': c.key }, body: JSON.stringify(body) });
+    } catch (e) { throw new Error('Não consegui falar com o Worker. Confira o endereço e a internet.'); }
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data || !data.caption) throw new Error((data && data.error) || ('Erro HTTP ' + r.status));
+    return data.caption + (st.tags ? '\n\n' + hashtags(f, obj) : '');
+  }
 
   function load() {
     try { const s = JSON.parse(localStorage.getItem(STORE) || '{}'); return Object.assign({}, DEF, s, { info: Object.assign({}, DEF.info, s.info || {}) }); } catch (e) { return JSON.parse(JSON.stringify(DEF)); }
@@ -208,9 +241,36 @@ window.InstaView = (function () {
     g.imageSmoothingQuality = 'high';
     g.drawImage(src, -fx * iw, -fy * ih);
     g.restore(); g.filter = 'none';
-    return { k, fx, fy };
+    return { k, fx, fy, rot, alpha };
   }
 
+  /** Nomes dos objetos (da anotação do céu) por cima da foto, seguindo zoom/giro/movimento. */
+  let annot = null; // { id, sol, data }
+  function drawAnnot(g, L, tr, srcId0, alpha) {
+    if (!annot || annot.id !== srcId0 || !st.info.objetos) return;
+    const s = L.s; const iw = src.width; const ih = src.height; const kS = iw / annot.sol.W; // original → src
+    const c = Math.cos(tr.rot); const sn = Math.sin(tr.rot);
+    const toScreen = (x, y) => { const u = (x * kS - tr.fx * iw) * tr.k; const v = (y * kS - tr.fy * ih) * tr.k; return [L.x + L.w / 2 + c * u - sn * v, L.y + L.h / 2 + sn * u + c * v]; };
+    g.save(); g.beginPath(); g.rect(L.x, L.y, L.w, L.h); g.clip(); g.globalAlpha = alpha;
+    g.font = `600 ${Math.round(24 * s)}px "Space Grotesk", system-ui, sans-serif`; g.textBaseline = 'middle'; g.lineJoin = 'round';
+    annot.data.objs.slice(0, 8).forEach((o, i) => {
+      const [x, y] = toScreen(o.x, o.y);
+      const r = Math.max(16 * s, o.rpx * kS * tr.k);
+      if (x < L.x - r || y < L.y - r || x > L.x + L.w + r || y > L.y + L.h + r) return;
+      const col = o.pt || o.messier ? '#ffd166' : '#b8f0c0';
+      g.strokeStyle = col; g.lineWidth = 2.2 * s; g.globalAlpha = alpha * 0.85;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+      g.globalAlpha = alpha;
+      const lab = i < 3 || o.pt || o.messier ? o.label : o.code;
+      const tx = Math.min(L.x + L.w - 20 * s, x + r * 0.72 + 8 * s); const ty = Math.max(L.y + 24 * s, y - r * 0.72 - 6 * s);
+      const right = tx > L.x + L.w * 0.7;
+      g.textAlign = right ? 'right' : 'left';
+      const px = right ? x - r * 0.72 - 8 * s : tx;
+      g.strokeStyle = 'rgba(0,0,0,.85)'; g.lineWidth = 5 * s; g.strokeText(lab, px, ty);
+      g.fillStyle = col; g.fillText(lab, px, ty);
+    });
+    g.restore(); g.textAlign = 'left';
+  }
   function text(g, str, x, y, size, weight, color, align) {
     g.font = `${weight || 400} ${size}px "Space Grotesk", system-ui, sans-serif`;
     g.fillStyle = color; g.textAlign = align || 'left'; g.fillText(str, x, y); g.textAlign = 'left';
@@ -282,8 +342,9 @@ window.InstaView = (function () {
   function drawCard(g, W, H, t, f, anim) {
     const L = layout(W, H);
     g.fillStyle = '#05070b'; g.fillRect(0, 0, W, H);
-    drawImage(g, L, t, anim);
+    const tr = drawImage(g, L, t, anim);
     const a = anim === 'none' ? 1 : Math.max(0, Math.min(1, (t - 0.12) / 0.2));
+    drawAnnot(g, L, tr, srcId, a);
     drawInfo(g, W, H, L, f, a);
   }
 
@@ -352,6 +413,13 @@ window.InstaView = (function () {
     if (srcId !== p.id) { view = { zoom: 1, fx: 0.5, fy: 0.5 }; captionEdited = false; }
     if (!captionEdited) caption = buildCaption(p, obj);
     const fmt = FORMATS[st.format];
+    const sol = window.SkyAnnotate ? window.SkyAnnotate.saved(p) : null;
+    if (sol && (!annot || annot.id !== p.id)) {
+      annot = null;
+      window.SkyAnnotate.objectsIn(sol, ctx.getObjects()).then((data) => { annot = { id: p.id, sol, data }; const cv0 = root.querySelector('#ig-canvas'); if (cv0 && src && srcId === p.id) drawCard(cv0.getContext('2d'), cv0.width, cv0.height, 0.999, f, 'none'); }).catch(() => {});
+    }
+    const canAnnot = !!sol;
+    const annHint = !sol && window.SkyAnnotate && kindOf(obj) === 'ceu' ? `<p class="hint">Quer os nomes dos objetos na foto? Abra a foto no catálogo e toque em <a href="#/annotate/${p.id}">🏷 Anotar</a> primeiro.</p>` : '';
     root.innerHTML = `
       <div class="detail-view ig-view">
         <button class="detail-back" id="btn-back">← Escolher outra foto</button>
@@ -371,7 +439,7 @@ window.InstaView = (function () {
             <div class="panel">
               <div class="panel__title">Informações na foto</div>
               ${seg('style', STYLES, st.style)}
-              <div class="ig-checks">${Object.entries(INFO).map(([k, v]) => `<label><input type="checkbox" data-ig-info="${k}" ${st.info[k] ? 'checked' : ''}> ${v}</label>`).join('')}</div>
+              <div class="ig-checks">${Object.entries(INFO).filter(([k]) => k !== 'objetos' || canAnnot).map(([k, v]) => `<label><input type="checkbox" data-ig-info="${k}" ${st.info[k] ? 'checked' : ''}> ${v}</label>`).join('')}</div>${annHint}
               <label class="ig-handle">Seu @ <input type="text" id="ig-handle" value="${esc(st.handle)}" placeholder="@seu.perfil"></label>
             </div>
             <div class="panel">
@@ -385,6 +453,13 @@ window.InstaView = (function () {
               ${seg('tone', TONES, st.tone)}
               <label class="ig-tagsw"><input type="checkbox" id="ig-tags" ${st.tags ? 'checked' : ''}> Hashtags</label>
               <textarea id="ig-caption" rows="10">${esc(caption)}</textarea>
+              <div class="ig-cap-row"><button class="btn-secondary" id="ig-ai" ${aiBusy ? 'disabled' : ''}>${aiBusy ? '✨ Escrevendo…' : '✨ Escrever com IA'}</button><button class="ig-ai-gear" id="ig-ai-gear" title="Ajustes da IA" aria-label="Ajustes da IA">⚙</button><span class="hint" id="ig-ai-status">${esc(aiMsg)}</span></div>
+              <div class="ig-ai-cfg" id="ig-ai-cfg" ${aiCfgOpen ? '' : 'hidden'}>
+                <p class="hint">A legenda com IA usa um servidorzinho seu no Cloudflare. Como criar: veja o arquivo IA-LEGENDAS-SETUP.md do projeto.</p>
+                <label>Endereço do Worker <input type="url" id="ig-ai-url" placeholder="https://s30-legenda.seu-nome.workers.dev" value="${esc(aiCfg().url || '')}"></label>
+                <label>Senha do app <input type="password" id="ig-ai-key" autocomplete="off" value="${esc(aiCfg().key || '')}"></label>
+                <div class="ig-cap-row"><button class="btn-secondary" id="ig-ai-save">Salvar</button></div>
+              </div>
               <div class="ig-cap-row"><button class="btn-secondary" id="ig-copy">📋 Copiar legenda</button>${captionEdited ? '<button class="btn-secondary" id="ig-regen">↺ Refazer legenda</button>' : ''}<span class="hint" id="ig-copied"></span></div>
             </div>
             <div class="panel ig-out">
@@ -423,6 +498,24 @@ window.InstaView = (function () {
         const ta = root.querySelector('#ig-caption'); ta.select(); try { return document.execCommand('copy'); } catch (e2) { return false; }
       }
     };
+    const aiStatus = root.querySelector('#ig-ai-status');
+    root.querySelector('#ig-ai-gear').addEventListener('click', () => { aiCfgOpen = !aiCfgOpen; root.querySelector('#ig-ai-cfg').hidden = !aiCfgOpen; });
+    root.querySelector('#ig-ai-save').addEventListener('click', () => {
+      const url = root.querySelector('#ig-ai-url').value.trim(); const key = root.querySelector('#ig-ai-key').value;
+      if (!/^https:\/\//.test(url) || !key) { aiStatus.textContent = 'Preencha o endereço (https://…) e a senha.'; return; }
+      localStorage.setItem(AI_STORE, JSON.stringify({ url, key }));
+      aiCfgOpen = false; root.querySelector('#ig-ai-cfg').hidden = true; aiStatus.textContent = 'Salvo ✓';
+    });
+    root.querySelector('#ig-ai').addEventListener('click', async () => {
+      if (!aiReady()) { aiCfgOpen = true; root.querySelector('#ig-ai-cfg').hidden = false; aiStatus.textContent = 'Primeiro, configure o seu Worker:'; return; }
+      aiBusy = true; aiMsg = ''; const btn = root.querySelector('#ig-ai'); btn.disabled = true; btn.textContent = '✨ Escrevendo…';
+      try {
+        const txt = await aiCaption(p, obj);
+        caption = txt; captionEdited = true; aiMsg = 'Legenda escrita pela IA — confira antes de postar.';
+      } catch (e) { aiMsg = e.message; }
+      aiBusy = false;
+      if (location.hash === '#/insta/' + p.id) rerender();
+    });
     root.querySelector('#ig-copy').addEventListener('click', async () => { const ok = await copyCaption(); root.querySelector('#ig-copied').textContent = ok ? 'Copiada ✓' : 'Não consegui copiar — selecione o texto.'; });
 
     // zoom e arrastar

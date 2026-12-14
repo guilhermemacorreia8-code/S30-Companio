@@ -369,7 +369,8 @@ window.Photometry = (function () {
   }
 
   /** Reconhece o campo: semelhança (escala, rotação, espelho, deslocamento) entre catálogo e imagem. */
-  function matchField(dets, cat, ra0, dec0, pxScale, w, h, prev) {
+  function matchField(dets, cat, ra0, dec0, pxScale, w, h, prev, opts) {
+    const tol = (opts && opts.tol) || 0.15; const quick = !!(opts && opts.quick);
     const cp = cat.map((s) => { const [xi, eta] = tangent(ra0, dec0, s.ra, s.dec); return { s, xi, eta }; });
     const imgTop = dets.slice(0, 14);
     const verifyDets = dets.slice(0, 80);
@@ -385,6 +386,12 @@ window.Photometry = (function () {
     };
     const apply = (H, p) => { const xi = H.mir ? -p.xi : p.xi; return [H.a * xi - H.b * p.eta + H.tx, H.b * xi + H.a * p.eta + H.ty]; };
     const verifySet = cp.slice(0, 120);
+    const quickSet = cp.slice(0, 30);
+    const quickOk = (H) => { // pré-teste barato: precisa casar ao menos 4 das 30 mais brilhantes
+      let n = 0;
+      for (const p of quickSet) { const [x, y] = apply(H, p); if (x < -5 || y < -5 || x > w + 5 || y > h + 5) continue; if (nearest(x, y, 3) >= 0 && ++n >= 4) return true; }
+      return false;
+    };
     const score = (H, tol) => {
       let n = 0;
       for (const p of verifySet) {
@@ -410,13 +417,14 @@ window.Photometry = (function () {
             const ex = bx - ax; const ey = catTop[b].eta - catTop[a].eta;
             const dCat = Math.hypot(ex, ey);
             const k = dImg / dCat;
-            if (k < kExp * 0.85 || k > kExp * 1.15) continue;
+            if (k < kExp * (1 - tol) || k > kExp * (1 + tol)) continue;
             // z = (dx+i dy)/(ex+i ey)
             const den = ex * ex + ey * ey;
             const za = (dx * ex + dy * ey) / den; const zb = (dy * ex - dx * ey) / den;
             const H = { a: za, b: zb, mir, tx: 0, ty: 0 };
             H.tx = imgTop[i].x - (za * ax - zb * catTop[a].eta);
             H.ty = imgTop[i].y - (zb * ax + za * catTop[a].eta);
+            if (quick && !quickOk(H)) continue;
             const n = score(H, 3);
             if (!best || n > best.n) best = { H, n };
           }
@@ -696,7 +704,7 @@ window.Photometry = (function () {
     TARGETS, KIND_LABEL,
     allStars, getStar, addStar, obsOf, addObs, removeObs, markExported, merge, getData, getUpdatedAt, touch,
     jdOf, dateOfJd, altAz, airmass, events, phaseAt, angDist,
-    parseCsv, identify, vsxLookup, fitsInfo, measureFits,
+    parseCsv, identify, vsxLookup, fitsInfo, measureFits, fetchCatalog, detect, matchField, tangent,
     nights, minima, cepheidDistance, amplitude, aavsoReport,
   };
 })();
