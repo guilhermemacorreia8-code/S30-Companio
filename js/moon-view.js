@@ -185,6 +185,7 @@ window.MoonView = (function () {
           <div class="mw-stat"><span>Dias do ciclo</span><strong>${new Set(states.map((s) => Math.floor(s.st.ageDays))).size}/30</strong></div>
         </div>` : ''}
         ${todayHtml()}
+        ${window.Lucky ? window.Lucky.panelHtml('moon') : ''}
         ${lunationHtml(states)}
         ${albumHtml(states)}
         ${photos.length ? `<div class="mw-grid">${states.map(({ p, st }) => cardHtml(p, st)).join('')}</div>`
@@ -192,6 +193,7 @@ window.MoonView = (function () {
       </div>`;
     root.querySelector('#btn-back').addEventListener('click', () => { location.hash = '#/'; });
     root.querySelector('#mn-add').addEventListener('click', ctx.onAddPhoto);
+    if (window.Lucky) window.Lucky.wire(root, 'moon');
     root.querySelectorAll('.mn-card').forEach((el) => {
       const open = () => ctx.onOpenPhoto(Number(el.dataset.photoId));
       el.addEventListener('click', open);
@@ -311,6 +313,8 @@ window.MoonView = (function () {
 
         ${ecl ? eclipseHtml(ecl, p) : ''}
 
+        ${window.Lucky ? window.Lucky.panelHtml('moon') : ''}
+
         <div class="mw-cols">
           <div class="panel">
             <div class="panel__title">A Lua neste instante</div>
@@ -360,6 +364,7 @@ window.MoonView = (function () {
       </div>`;
 
     root.querySelector('#btn-back').addEventListener('click', () => { location.hash = '#/moon'; });
+    if (window.Lucky) window.Lucky.wire(root, 'moon');
     root.querySelector('#mn-edit').addEventListener('click', ctx.onEdit);
     root.querySelector('#mn-delete').addEventListener('click', () => { if (confirm('Excluir esta foto da Lua?')) ctx.onDelete(); });
     const full = root.querySelector('#mn-full');

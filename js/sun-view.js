@@ -119,6 +119,7 @@ window.SunView = (function () {
           <div class="mw-stat"><span>Fotos</span><strong>${photos.length}</strong></div>
           <div class="mw-stat"><span>Regiões fotografadas</span><strong>${ars.size}</strong></div>
         </div>` : ''}
+        ${window.Lucky ? window.Lucky.panelHtml('sun') : ''}
         <div class="mn-today">
           <div class="panel">
             <div class="panel__title">Hoje, pela NOAA</div>
@@ -145,6 +146,7 @@ window.SunView = (function () {
       el.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
     });
     loadCycle(root.querySelector('#sn-cycle'), null);
+    if (window.Lucky) window.Lucky.wire(root, 'sun');
     const today = root.querySelector('#sn-today');
     Promise.all([S().latestRegions().catch(() => null), S().recentFlares().catch(() => [])]).then(([reg, fl]) => {
       const big = fl.slice(0, 4);
@@ -372,6 +374,8 @@ window.SunView = (function () {
             <div class="mn-time__row"><input type="time" id="sn-time" value="${pad(when.getHours())}:${pad(when.getMinutes())}"><button class="btn-primary" id="sn-time-save">Salvar horário</button></div>
           </div>` : ''}
 
+        ${window.Lucky ? window.Lucky.panelHtml('sun') : ''}
+
         <div class="mw-cols">
           <div class="panel">
             <div class="panel__title">O Sol neste instante</div>
@@ -432,6 +436,7 @@ window.SunView = (function () {
       </div>`;
 
     root.querySelector('#btn-back').addEventListener('click', () => { location.hash = '#/sun'; });
+    if (window.Lucky) window.Lucky.wire(root, 'sun');
     root.querySelector('#sn-edit').addEventListener('click', ctx.onEdit);
     root.querySelector('#sn-delete').addEventListener('click', () => { if (confirm('Excluir esta foto do Sol?')) ctx.onDelete(); });
     const ts = root.querySelector('#sn-time-save');

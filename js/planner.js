@@ -331,7 +331,7 @@ window.Planner = (function () {
     const hit = cache[key];
     if (hit && Date.now() - hit.at < FORECAST_TTL_MS) return hit.data;
     const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(3) + '&longitude=' + lon.toFixed(3) +
-      '&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability,relative_humidity_2m,temperature_2m,dew_point_2m,wind_speed_10m,wind_speed_250hPa' +
+      '&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability,relative_humidity_2m,temperature_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,wind_speed_250hPa' +
       '&forecast_days=16&timeformat=unixtime&timezone=GMT';
     try {
       const res = await fetch(url);
