@@ -42,11 +42,16 @@ window.MoonStudio = (function () {
   const PREFERRED = ['Tycho', 'Copérnico', 'Kepler', 'Aristarco', 'Platão', 'Clávio', 'Posidônio', 'Eratóstenes', 'Arquimedes', 'Gassendi'];
   const KIND_LABEL = { c: 'Cratera', o: 'Relevo', m: 'Mar', p: 'Pouso' };
 
-  let prefs = Object.assign({ format: '9:16', pace: 'normal', mode: 'tour', zoom: 55 }, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
+  let prefs = Object.assign({ format: '9:16', pace: 'normal', mode: 'tour', zoom: 55, read: 100 }, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
   const savePrefs = () => { try { localStorage.setItem(STORE, JSON.stringify(prefs)); } catch (e) { /* sem storage */ } };
   let photoId = null;
   let picks = null; // Set de nomes escolhidos no tour
   let cur = null; // { p, bmp, sol, st, avail, k, R, cx, cy }
+  let adj = { g: [0, 0], s: {} }; // ajuste fino da foto atual (em px da foto original): g = desvio geral, s = pontos marcados à mão
+  let lastCam = null;
+  const adjKey = (id) => 's30-moon-adj-' + id;
+  const loadAdj = (id) => { try { const a = JSON.parse(localStorage.getItem(adjKey(id)) || 'null'); if (a && a.g && a.s) return a; } catch (e) { /* sem storage */ } return { g: [0, 0], s: {} }; };
+  const saveAdj = (id) => { try { localStorage.setItem(adjKey(id), JSON.stringify(adj)); } catch (e) { /* sem storage */ } };
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -94,7 +99,9 @@ window.MoonStudio = (function () {
       if (sv !== null) lit = sv;
       else { const la = f.lat * D; const lo = f.lon * D; lit = (Math.cos(la) * Math.cos(lo)) * sunV[0] + (Math.cos(la) * Math.sin(lo)) * sunV[1] + Math.sin(la) * sunV[2] > 0.03; }
       if (!lit) return;
-      out.push({ f, x: p.px * k, y: p.py * k });
+      const own = adj.s[f.name];
+      const ax = own ? own[0] : p.px + adj.g[0]; const ay = own ? own[1] : p.py + adj.g[1];
+      out.push({ f, x: ax * k, y: ay * k, pred: [p.px, p.py] });
     });
     return out;
   }
@@ -147,17 +154,20 @@ window.MoonStudio = (function () {
       return { a, f, i, s, cam: { x: a.x, y: a.y + (YF - 0.5) * H / s, s } };
     });
 
+    const words = (c) => [c.kicker, c.title].concat(c.lines || []).join(' ').split(/\s+/).filter(Boolean).length;
+    const readT = (c, k) => (1.2 + words(c) / 3.2) * (prefs.read / 100) * k + 0.8;
+    const tmp = { st, mode: prefs.mode, stops };
     const segs = []; let t = 0;
     const add = (kind, dur, extra) => { segs.push(Object.assign({ kind, t0: t, t1: t + dur }, extra)); t += dur; };
-    add('hold', P.intro, { cam: wide, push: 0.04, wide: true, caption: 'intro' });
+    add('hold', Math.max(P.intro, readT(introCaption(tmp, false), 0.6)), { cam: wide, push: 0.04, wide: true, caption: 'intro' });
     let prev = wide;
     stops.forEach((sp) => {
       add('travel', P.travel, { from: prev, to: sp.cam, stop: sp, prevStop: sp.i ? stops[sp.i - 1] : null });
-      add('hold', P.hold, { cam: sp.cam, push: 0.07, stop: sp, caption: 'stop' });
+      add('hold', Math.max(P.hold, readT(stopCaption(sp, prefs.mode), 1)), { cam: sp.cam, push: 0.07, stop: sp, caption: 'stop' });
       prev = sp.cam;
     });
     if (stops.length) add('travel', P.travel, { from: prev, to: wide, stop: null, prevStop: stops[stops.length - 1], back: true });
-    add('hold', P.outro, { cam: wide, push: 0.03, wide: true, caption: 'outro' });
+    add('hold', Math.max(P.outro, readT(introCaption(tmp, true), 0.6)), { cam: wide, push: 0.03, wide: true, caption: 'outro' });
 
     return { W, H, s0, wide, stops, segs, total: t, count: total, st, mode: prefs.mode };
   }
@@ -222,9 +232,9 @@ window.MoonStudio = (function () {
     ctx.restore();
   }
 
-  function stopCaption(sp, tour) {
+  function stopCaption(sp, mode) {
     const f = sp.f;
-    if (tour.mode === 'apollo') {
+    if (mode === 'apollo') {
       const ap = APOLLO.find((a) => a.name === f.name) || {};
       const n = APOLLO.indexOf(ap) + 1;
       return { kicker: `Pouso ${n} de ${APOLLO.length} · ${ap.date || ''}`, title: f.name, lines: [ap.crew, `${ap.fact} · ${nf1(ap.kg)} kg de amostras`], accent: '#ff9b8a' };
@@ -253,6 +263,7 @@ window.MoonStudio = (function () {
     const seg = tour.segs.find((s) => t >= s.t0 && t < s.t1) || tour.segs[tour.segs.length - 1];
     seg.tourW = W; seg.s0 = tour.s0;
     const cam = camAt(seg, t);
+    lastCam = { x: cam.x, y: cam.y, s: cam.s };
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
     ctx.save();
     ctx.translate(W / 2 - cam.x * cam.s, H / 2 - cam.y * cam.s);
@@ -307,7 +318,7 @@ window.MoonStudio = (function () {
     // textos
     if (seg.caption === 'stop') {
       const a = Math.min(1, (t - seg.t0) / 0.45) * Math.min(1, (seg.t1 - t) / 0.35);
-      caption(ctx, tour, clamp(a, 0, 1), stopCaption(seg.stop, tour));
+      caption(ctx, tour, clamp(a, 0, 1), stopCaption(seg.stop, tour.mode));
     } else if (seg.caption === 'intro') {
       caption(ctx, tour, Math.min(1, (seg.t1 - t) / 0.4) * Math.min(1, (t - seg.t0) / 0.3 + 0.35), introCaption(tour, false));
     } else if (seg.caption === 'outro') {
@@ -331,6 +342,7 @@ window.MoonStudio = (function () {
     const sol = p.moonSolve;
     const k = (bmp.naturalWidth || bmp.width) / sol.imgW;
     const st = L().state(new Date(p.captureDate), null);
+    adj = loadAdj(p.id);
     const avail = buildAvail(sol, st, k);
     return { p, bmp, sol, st, avail, k, R: sol.r * k, cx: sol.cx * k, cy: sol.cy * k };
   }
@@ -378,8 +390,21 @@ window.MoonStudio = (function () {
               <div class="fs-hint" id="ms-modehint">${MODES[prefs.mode].hint}</div>
               <div id="ms-picks"></div>
             </section>
+            <section class="fs-sec" id="ms-adj-sec" hidden>
+              <div class="fs-sec__title">3 · Ajuste fino</div>
+              <div class="fs-hint">Se o anel não caiu em cima da formação: escolha a parada, toque na prévia no centro da cratera (ou use as setas, 1 pixel por toque). O ajuste fica salvo pra essa foto.</div>
+              <div class="ms-chips" id="ms-adj-stops"></div>
+              <div class="ms-nudge" id="ms-nudge">
+                <button class="mn-layer" data-nudge="-1,0" aria-label="Esquerda">←</button>
+                <button class="mn-layer" data-nudge="0,-1" aria-label="Cima">↑</button>
+                <button class="mn-layer" data-nudge="0,1" aria-label="Baixo">↓</button>
+                <button class="mn-layer" data-nudge="1,0" aria-label="Direita">→</button>
+              </div>
+              <label class="fs-check"><input type="checkbox" id="ms-adj-all" checked /> Aplicar o mesmo desvio às outras paradas <small>(o erro costuma ser igual na foto toda)</small></label>
+              <button class="fs-link" id="ms-adj-reset">Desfazer os ajustes desta foto</button>
+            </section>
             <section class="fs-sec">
-              <div class="fs-sec__title">3 · Formato e ritmo</div>
+              <div class="fs-sec__title">4 · Formato e ritmo</div>
               <div class="fs-chips" id="fs-formats">
                 ${Object.entries(fmts).map(([k, f]) => `<button class="mn-layer ${prefs.format === k ? 'mn-layer--on' : ''}" data-format="${k}">${f.label}</button>`).join('')}
               </div>
@@ -390,10 +415,15 @@ window.MoonStudio = (function () {
                 <span class="fs-slider__head"><span>Aproximação máxima</span><output id="ms-out-zoom">${prefs.zoom}%</output></span>
                 <input type="range" min="0" max="100" step="1" value="${prefs.zoom}" id="ms-zoom" />
               </label>
+              <label class="fs-slider">
+                <span class="fs-slider__head"><span>Tempo de leitura dos textos</span><output id="ms-out-read">${prefs.read}%</output></span>
+                <input type="range" min="50" max="250" step="10" value="${prefs.read}" id="ms-read" />
+              </label>
+              <div class="fs-hint">100% = leitura tranquila (cerca de 3 palavras por segundo). Aumente se ainda estiver rápido.</div>
               <div class="fs-hint">Fotos com pouca resolução ficam borradas se aproximar demais: se a foto pixelar, reduza.</div>
             </section>
             <section class="fs-sec">
-              <div class="fs-sec__title">4 · Vídeo</div>
+              <div class="fs-sec__title">5 · Vídeo</div>
               <button class="btn-primary" id="fs-export" disabled>🎬 Gerar vídeo</button>
               <div class="fs-progress" id="fs-progress" hidden><div class="fs-progress__bar" id="fs-bar"></div><span id="fs-ptxt"></span><button class="fs-link" id="fs-cancel">Cancelar</button></div>
               <div class="fs-result" id="fs-result" hidden></div>
@@ -454,7 +484,48 @@ window.MoonStudio = (function () {
       $('#fs-info').textContent = ready ? `${tour.stops.length} parada${tour.stops.length === 1 ? '' : 's'} · ${nf1(tour.total).replace(',0', '')} s · ${tour.W}×${tour.H}` : (prefs.mode === 'apollo' ? '' : 'Escolha pelo menos uma formação.');
       if (!keepT) { t = 0; playing = true; $('#fs-play').textContent = '❚❚'; }
       if (t > tour.total) t = 0;
+      if (adjName && ready) gotoStop(adjName);
+      adjChips();
     }
+
+    let adjName = null;
+    function gotoStop(name) {
+      const seg = tour && tour.segs.find((x) => x.kind === 'hold' && x.stop && x.stop.f.name === name);
+      if (!seg) return;
+      t = seg.t0 + Math.min(1.3, (seg.t1 - seg.t0) * 0.6); playing = false; $('#fs-play').textContent = '▶';
+    }
+    function adjChips() {
+      const sec = $('#ms-adj-sec');
+      sec.hidden = !(tour && tour.stops.length);
+      if (sec.hidden) return;
+      if (adjName && !tour.stops.some((x) => x.f.name === adjName)) adjName = null;
+      $('#ms-adj-stops').innerHTML = tour.stops.map((x) => `<button class="mn-layer ${x.f.name === adjName ? 'mn-layer--on' : ''}" data-adj="${esc(x.f.name)}">${esc(x.f.name)}${adj.s[x.f.name] ? ' ✓' : ''}</button>`).join('');
+      $('#ms-adj-stops').querySelectorAll('[data-adj]').forEach((b) => b.addEventListener('click', () => { adjName = b.dataset.adj; adjChips(); gotoStop(adjName); }));
+    }
+    // move a parada escolhida pra (nx, ny) em px da foto original; opcionalmente vale pras demais
+    function moveStop(nx, ny) {
+      const a = cur.avail.find((v) => v.f.name === adjName); if (!a) return;
+      if ($('#ms-adj-all').checked) { adj.g = [nx - a.pred[0], ny - a.pred[1]]; delete adj.s[adjName]; } else adj.s[adjName] = [nx, ny];
+      saveAdj(cur.p.id);
+      cur.avail = buildAvail(cur.sol, cur.st, cur.k);
+      rebuild(true); adjChips(); gotoStop(adjName);
+    }
+    preview.addEventListener('click', (e) => {
+      if (!adjName || !tour || !lastCam) return;
+      const r = canvas.getBoundingClientRect();
+      const fx = ((e.clientX - r.left) / r.width) * tour.W; const fy = ((e.clientY - r.top) / r.height) * tour.H;
+      moveStop((lastCam.x + (fx - tour.W / 2) / lastCam.s) / cur.k, (lastCam.y + (fy - tour.H / 2) / lastCam.s) / cur.k);
+    });
+    root.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
+      if (!adjName || !cur) return;
+      const a = cur.avail.find((v) => v.f.name === adjName); if (!a) return;
+      const [dx, dy] = b.dataset.nudge.split(',').map(Number);
+      moveStop(a.x / cur.k + dx / cur.k, a.y / cur.k + dy / cur.k);
+    }));
+    $('#ms-adj-reset').addEventListener('click', () => {
+      adj = { g: [0, 0], s: {} }; saveAdj(cur.p.id);
+      cur.avail = buildAvail(cur.sol, cur.st, cur.k); rebuild(true); adjChips();
+    });
 
     async function selectPhoto(id) {
       const p = ok.find((x) => x.id === id); if (!p) return;
@@ -463,7 +534,7 @@ window.MoonStudio = (function () {
       $('#fs-busy').hidden = false; $('#fs-export').disabled = true;
       try {
         cur = await loadPhoto(p);
-        picks = defaultPicks(cur.avail, cur.st);
+        picks = defaultPicks(cur.avail, cur.st); adjName = null;
         picksHtml(); rebuild();
         setStatus(`✓ ${cur.avail.length} formações iluminadas e visíveis nesta foto.`, 'ok');
       } catch (e) {
@@ -489,6 +560,7 @@ window.MoonStudio = (function () {
       root.querySelectorAll('[data-pace]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
       rebuild();
     }));
+    $('#ms-read').addEventListener('input', (e) => { prefs.read = Number(e.target.value); $('#ms-out-read').textContent = prefs.read + '%'; savePrefs(); rebuild(true); });
     $('#ms-zoom').addEventListener('input', (e) => { prefs.zoom = Number(e.target.value); $('#ms-out-zoom').textContent = prefs.zoom + '%'; savePrefs(); rebuild(true); });
 
     $('#fs-play').addEventListener('click', () => { playing = !playing; $('#fs-play').textContent = playing ? '❚❚' : '▶'; if (playing && tour && t >= tour.total) t = 0; });

@@ -2162,3 +2162,5 @@ label.fs-slider[hidden] { display: none; }
 .ms-photo img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; background: #000; }
 .ms-photo--on { border-color: var(--accent, #e8935a); color: var(--ink, #eee); }
 .ms-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 170px; overflow-y: auto; }
+.ms-nudge { display: flex; gap: 6px; margin: 8px 0; }
+.ms-nudge .mn-layer { min-width: 44px; text-align: center; font-size: 16px; }
