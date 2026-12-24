@@ -52,6 +52,7 @@ const APP_SHELL = [
   './js/deep-view.js',
   './js/deep-sky-nav.js',
   './js/flythrough.js',
+  './js/moon-studio.js',
   './js/insta-view.js',
   './js/annotate-view.js',
   './js/lucky.js',

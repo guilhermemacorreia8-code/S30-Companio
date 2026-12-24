@@ -327,7 +327,7 @@ python3 -m http.server 8000</pre>
     if (hash === '#/plan' || hash === '#/viewpoints') id = 'btn-view-plan';
     else if (hash === '#/coverage') id = 'btn-view-coverage';
     else if (hash === '#/dashboard') id = 'btn-view-dashboard';
-    else if (hash === '#/studio') id = 'btn-view-studio';
+    else if (hash === '#/studio' || hash === '#/studio/lua') id = 'btn-view-studio';
     else if (/^#\/photometry/.test(hash)) id = 'btn-view-photometry';
     else if (hash === '#/iss') id = 'btn-view-iss';
     else if (/^#\/insta/.test(hash)) id = 'btn-view-insta';
@@ -385,6 +385,7 @@ python3 -m http.server 8000</pre>
     const sn = hash.match(SUN_ROUTE);
     if (sn) { renderSunPhoto(Number(sn[1])); return; }
     if (hash === '#/studio') { window.FlyStudio.render(document.getElementById('app-root')); return; }
+    if (hash === '#/studio/lua') { window.MoonStudio.render(document.getElementById('app-root')); return; }
     if (/^#\/photometry(\/|$)/.test(hash)) { renderPhotometryView(); return; }
     if (hash === '#/iss') { window.IssView.render(document.getElementById('app-root')); return; }
     const cr = hash.match(/^#\/critique\/(.+)$/);

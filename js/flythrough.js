@@ -715,6 +715,7 @@ window.FlyStudio = (function () {
       <div class="detail-view fs-view">
         <button class="detail-back" id="btn-back">← Voltar</button>
         <h1 class="detail-title__name">🎬 Estúdio de animação</h1>
+        ${window.MoonStudio ? window.MoonStudio.tabsHtml('stars') : ''}
         <p class="fs-sub">Voo através das estrelas a partir da sua foto: a nebulosa sem estrelas + a camada só de estrelas (StarNet, Siril, GraXpert…). Ajuste e exporte em MP4 pro Instagram.</p>
         <div class="fs-grid">
           <div class="fs-stage">

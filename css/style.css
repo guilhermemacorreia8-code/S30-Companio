@@ -2151,3 +2151,14 @@ label.fs-slider[hidden] { display: none; }
 .lk-h--bad { background: rgba(232,147,90,.18); color: #f0a878; } .lk-h--worse { background: rgba(224,98,98,.18); color: #f08585; }
 .lk-h.is-on { border-color: var(--ink); }
 @media (max-width: 640px) { .lk-tiers { grid-template-columns: 1fr; } .lk-big strong { font-size: 26px; } }
+
+/* Estúdio de animação: abas (Estrelas / Lua / Sol) e seletor de fotos da Lua */
+.fs-tabs { display: flex; gap: 8px; margin: 2px 0 14px; flex-wrap: wrap; }
+.fs-tab { padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line, #333); color: var(--ink-dim); font-size: 14px; text-decoration: none; background: transparent; }
+.fs-tab--on { border-color: var(--accent, #e8935a); color: var(--ink, #eee); background: rgba(232,147,90,.12); }
+.fs-tab--soon { opacity: .45; cursor: default; }
+.ms-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; max-height: 240px; overflow-y: auto; }
+.ms-photo { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 8px; border: 1px solid var(--line, #333); background: transparent; color: var(--ink-dim); font-size: 10px; cursor: pointer; text-align: center; }
+.ms-photo img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; background: #000; }
+.ms-photo--on { border-color: var(--accent, #e8935a); color: var(--ink, #eee); }
+.ms-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 170px; overflow-y: auto; }

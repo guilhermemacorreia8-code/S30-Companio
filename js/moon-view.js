@@ -644,5 +644,5 @@ window.MoonView = (function () {
     if (sol) render(); else run();
   }
 
-  return { setPhotos, renderHome, renderPhoto, phaseSvg };
+  return { setPhotos, getPhotos: () => photos, renderHome, renderPhoto, phaseSvg };
 })();
