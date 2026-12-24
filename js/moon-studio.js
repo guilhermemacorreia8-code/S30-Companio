@@ -39,10 +39,16 @@ window.MoonStudio = (function () {
     { name: 'Apollo 17', date: '11 dez 1972', crew: 'Eugene Cernan e Harrison Schmitt', fact: 'A última vez que humanos pisaram na Lua', kg: 110.5 },
   ];
 
+  // qualidade do arquivo: o Instagram recomprime tudo, então mandar 14 Mbps só deixa o arquivo enorme
+  const QUALITY = {
+    insta: { label: 'Instagram', mbps: 6 },
+    leve: { label: 'Leve', mbps: 3.5 },
+    max: { label: 'Máxima', mbps: 14 },
+  };
   const PREFERRED = ['Tycho', 'Copérnico', 'Kepler', 'Aristarco', 'Platão', 'Clávio', 'Posidônio', 'Eratóstenes', 'Arquimedes', 'Gassendi'];
   const KIND_LABEL = { c: 'Cratera', o: 'Relevo', m: 'Mar', p: 'Pouso' };
 
-  let prefs = Object.assign({ format: '9:16', pace: 'normal', mode: 'tour', zoom: 55, read: 100 }, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
+  let prefs = Object.assign({ format: '9:16', pace: 'normal', mode: 'tour', zoom: 55, read: 100, quality: 'insta' }, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
   const savePrefs = () => { try { localStorage.setItem(STORE, JSON.stringify(prefs)); } catch (e) { /* sem storage */ } };
   let photoId = null;
   let picks = null; // Set de nomes escolhidos no tour
@@ -129,8 +135,8 @@ window.MoonStudio = (function () {
 
   // ---------- montagem da animação ----------
 
-  function buildTour() {
-    const fmt = E().FORMATS[prefs.format]; const W = fmt.w; const H = fmt.h;
+  function buildTour(fk) {
+    const fmt = E().FORMATS[fk || prefs.format]; const W = fmt.w; const H = fmt.h;
     const P = PACES[prefs.pace] || PACES.normal;
     const { R, cx, cy, avail, st } = cur;
     const s0 = Math.min((W * 0.92) / (2 * R), (H * 0.72) / (2 * R));
@@ -424,7 +430,13 @@ window.MoonStudio = (function () {
             </section>
             <section class="fs-sec">
               <div class="fs-sec__title">5 · Vídeo</div>
+              <div class="fs-chips" id="ms-quality">
+                ${Object.entries(QUALITY).map(([k, q]) => `<button class="mn-layer ${prefs.quality === k ? 'mn-layer--on' : ''}" data-quality="${k}">${q.label}</button>`).join('')}
+              </div>
+              <div class="fs-hint" id="ms-est"></div>
               <button class="btn-primary" id="fs-export" disabled>🎬 Gerar vídeo</button>
+              <button class="btn-secondary" id="fs-pack" disabled>📲 Pacote Instagram (feed 4:5 + Reels/Stories 9:16)</button>
+              <div class="fs-hint">O Instagram recomprime o arquivo, então o modo <strong>Instagram</strong> (6 Mbps) já sai pronto pra postar e bem menor que o modo Máxima.</div>
               <div class="fs-progress" id="fs-progress" hidden><div class="fs-progress__bar" id="fs-bar"></div><span id="fs-ptxt"></span><button class="fs-link" id="fs-cancel">Cancelar</button></div>
               <div class="fs-result" id="fs-result" hidden></div>
             </section>
@@ -475,11 +487,23 @@ window.MoonStudio = (function () {
       }));
     }
 
+    function estimate() {
+      const el = $('#ms-est'); if (!el) return;
+      if (!tour) { el.textContent = ''; return; }
+      const mb = (QUALITY[prefs.quality].mbps * tour.total) / 8;
+      el.textContent = `Tamanho estimado: ~${Math.round(mb)} MB (${QUALITY[prefs.quality].mbps} Mbps · ${nf1(tour.total).replace(',0', '')} s)`;
+    }
+    root.querySelectorAll('[data-quality]').forEach((b) => b.addEventListener('click', () => {
+      prefs.quality = b.dataset.quality; savePrefs();
+      root.querySelectorAll('[data-quality]').forEach((x) => x.classList.toggle('mn-layer--on', x === b));
+      estimate();
+    }));
     function rebuild(keepT) {
       if (!cur) return;
       tour = buildTour();
       const ready = tour.stops.length > 0;
-      $('#fs-export').disabled = !ready;
+      $('#fs-export').disabled = !ready; $('#fs-pack').disabled = !ready;
+      estimate();
       $('#fs-empty').hidden = true;
       $('#fs-info').textContent = ready ? `${tour.stops.length} parada${tour.stops.length === 1 ? '' : 's'} · ${nf1(tour.total).replace(',0', '')} s · ${tour.W}×${tour.H}` : (prefs.mode === 'apollo' ? '' : 'Escolha pelo menos uma formação.');
       if (!keepT) { t = 0; playing = true; $('#fs-play').textContent = '❚❚'; }
@@ -568,43 +592,54 @@ window.MoonStudio = (function () {
     $('#fs-scrub').addEventListener('input', (e) => { if (!tour) return; t = (Number(e.target.value) / 1000) * tour.total; playing = false; $('#fs-play').textContent = '▶'; });
     $('#fs-cancel').addEventListener('click', () => { cancelExport = true; });
 
-    $('#fs-export').addEventListener('click', async () => {
-      if (!tour || exporting) return;
+    const outUrls = [];
+    async function runExport(keys) {
+      if (!cur || exporting) return;
       exporting = true; cancelExport = false;
-      const btn = $('#fs-export'); btn.disabled = true;
-      $('#fs-result').hidden = true; $('#fs-progress').hidden = false;
-      const bar = $('#fs-bar'); const ptxt = $('#fs-ptxt'); const t0 = performance.now();
-      const tr = tour;
+      const btns = [$('#fs-export'), $('#fs-pack')]; btns.forEach((x) => { x.disabled = true; });
+      const res = $('#fs-result'); res.hidden = true; res.innerHTML = '';
+      outUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+      $('#fs-progress').hidden = false;
+      const bar = $('#fs-bar'); const ptxt = $('#fs-ptxt');
+      const bitrate = QUALITY[prefs.quality].mbps * 1e6;
       try {
-        const out = await E().encodeVideo(tr.W, tr.H, tr.total, (c, W, H, u) => { c.setTransform(1, 0, 0, 1, 0, 0); drawFrame(c, tr, u * tr.total); }, {
-          fps: 30,
-          isCancelled: () => cancelExport,
-          onProgress: (f) => { bar.style.width = (f * 100).toFixed(1) + '%'; ptxt.textContent = `Gerando… ${Math.round(f * 100)}%`; },
-        });
-        if (resultUrl) URL.revokeObjectURL(resultUrl);
-        resultUrl = URL.createObjectURL(out.blob);
-        const name = `lua-${prefs.mode}-${prefs.format.replace(':', 'x')}.${out.ext}`;
-        const file = new File([out.blob], name, { type: out.mime });
-        const canShare = navigator.canShare && navigator.canShare({ files: [file] });
-        const res = $('#fs-result');
-        res.innerHTML = `
-          <video src="${resultUrl}" controls loop muted playsinline></video>
-          <div class="fs-result__meta">${tr.W}×${tr.H} · ${nf1(tr.total)} s · ${(out.blob.size / 1048576).toFixed(1).replace('.', ',')} MB · ${out.ext.toUpperCase()} · pronto em ${((performance.now() - t0) / 1000).toFixed(0)} s</div>
-          ${out.ext !== 'mp4' ? '<div class="fs-status fs-status--warn">Este navegador só gerou WebM. O Instagram prefere MP4: no Chrome do computador sai em MP4.</div>' : ''}
-          <div class="fs-result__actions">
-            ${canShare ? '<button class="btn-primary" id="fs-share">Compartilhar…</button>' : ''}
-            <a class="btn-secondary fs-dl" href="${resultUrl}" download="${esc(name)}">⬇ Baixar vídeo</a>
-          </div>`;
-        res.hidden = false;
-        const sh = res.querySelector('#fs-share');
-        if (sh) sh.addEventListener('click', () => navigator.share({ files: [file] }).catch(() => {}));
+        for (let i = 0; i < keys.length; i++) {
+          const fk = keys[i]; const tr = buildTour(fk); const t0 = performance.now();
+          const label = keys.length > 1 ? `Vídeo ${i + 1} de ${keys.length} (${E().FORMATS[fk].label})` : 'Gerando';
+          const out = await E().encodeVideo(tr.W, tr.H, tr.total, (c, W, H, u) => { c.setTransform(1, 0, 0, 1, 0, 0); drawFrame(c, tr, u * tr.total); }, {
+            fps: 30, bitrate,
+            isCancelled: () => cancelExport,
+            onProgress: (f) => { bar.style.width = (f * 100).toFixed(1) + '%'; ptxt.textContent = `${label}… ${Math.round(f * 100)}%`; },
+          });
+          const url = URL.createObjectURL(out.blob); outUrls.push(url);
+          const name = `lua-${prefs.mode}-${fk.replace(':', 'x')}.${out.ext}`;
+          const file = new File([out.blob], name, { type: out.mime });
+          const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+          const box = document.createElement('div'); box.className = 'ms-out';
+          box.innerHTML = `
+            <div class="fs-sec__title">${esc(E().FORMATS[fk].label)}</div>
+            <video src="${url}" controls loop muted playsinline></video>
+            <div class="fs-result__meta">${tr.W}×${tr.H} · ${nf1(tr.total)} s · ${(out.blob.size / 1048576).toFixed(1).replace('.', ',')} MB · ${out.ext.toUpperCase()} · pronto em ${((performance.now() - t0) / 1000).toFixed(0)} s</div>
+            ${out.ext !== 'mp4' ? '<div class="fs-status fs-status--warn">Este navegador só gerou WebM. O Instagram prefere MP4: no Chrome do computador sai em MP4.</div>' : ''}
+            ${fk === '9:16' && tr.total > 60 ? '<div class="fs-status fs-status--warn">Passa de 60 s: no Stories pode ser cortado em partes. Baixe o "Tempo de leitura" ou use o ritmo Rápido se quiser caber.</div>' : ''}
+            <div class="fs-result__actions">
+              ${canShare ? '<button class="btn-primary" data-share>Compartilhar…</button>' : ''}
+              <a class="btn-secondary fs-dl" href="${url}" download="${esc(name)}">⬇ Baixar vídeo</a>
+            </div>`;
+          const sh = box.querySelector('[data-share]');
+          if (sh) sh.addEventListener('click', () => navigator.share({ files: [file] }).catch(() => {}));
+          res.appendChild(box); res.hidden = false;
+        }
       } catch (err) {
         if (String(err && err.message) !== 'cancelado') {
-          const res = $('#fs-result'); res.hidden = false;
-          res.innerHTML = `<div class="fs-status fs-status--err">Não consegui gerar o vídeo: ${esc(err.message || err)}</div>`;
+          res.hidden = false;
+          const d = document.createElement('div'); d.className = 'fs-status fs-status--err';
+          d.textContent = 'Não consegui gerar o vídeo: ' + (err.message || err); res.appendChild(d);
         }
-      } finally { exporting = false; btn.disabled = false; $('#fs-progress').hidden = true; }
-    });
+      } finally { exporting = false; btns.forEach((x) => { x.disabled = !(tour && tour.stops.length); }); $('#fs-progress').hidden = true; }
+    }
+    $('#fs-export').addEventListener('click', () => runExport([prefs.format]));
+    $('#fs-pack').addEventListener('click', () => runExport(['4:5', '9:16']));
 
     function frame(now) {
       if (!canvas.isConnected) return;

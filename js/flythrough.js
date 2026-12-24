@@ -560,11 +560,11 @@ window.FlyEngine = (function () {
     return muxerLoading;
   }
 
-  async function pickCodec(W, H, fps) {
+  async function pickCodec(W, H, fps, bitrate) {
     if (!window.VideoEncoder) return null;
     for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.640032']) {
       try {
-        const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: 14e6, framerate: fps });
+        const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: bitrate || 14e6, framerate: fps });
         if (r.supported) return codec;
       } catch (e) { /* tenta o próximo */ }
     }
@@ -591,7 +591,8 @@ window.FlyEngine = (function () {
     const onProgress = (opts && opts.onProgress) || (() => {});
     const cancelled = (opts && opts.isCancelled) || (() => false);
 
-    const codec = await pickCodec(W, H, fps);
+    const bitrate = (opts && opts.bitrate) || 14e6;
+    const codec = await pickCodec(W, H, fps, bitrate);
     if (codec) {
       await loadMuxer();
       const muxer = new Mp4Muxer.Muxer({
@@ -601,7 +602,7 @@ window.FlyEngine = (function () {
       });
       let failure = null;
       const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { failure = e; } });
-      enc.configure({ codec, width: W, height: H, bitrate: 14e6, framerate: fps });
+      enc.configure({ codec, width: W, height: H, bitrate, framerate: fps });
       for (let i = 0; i < frames; i++) {
         if (failure) throw failure;
         if (cancelled()) { enc.close(); throw new Error('cancelado'); }
@@ -624,7 +625,7 @@ window.FlyEngine = (function () {
     if (!window.MediaRecorder || !canvas.captureStream) throw new Error('Este navegador não consegue gerar vídeo. Tente o Chrome no computador.');
     const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
     const stream = canvas.captureStream(fps);
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 14e6 } : undefined);
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bitrate } : undefined);
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     const done = new Promise((r) => { rec.onstop = r; });

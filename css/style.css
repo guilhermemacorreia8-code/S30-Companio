@@ -2164,3 +2164,5 @@ label.fs-slider[hidden] { display: none; }
 .ms-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 170px; overflow-y: auto; }
 .ms-nudge { display: flex; gap: 6px; margin: 8px 0; }
 .ms-nudge .mn-layer { min-width: 44px; text-align: center; font-size: 16px; }
+.ms-out { margin-top: 14px; }
+.ms-out video { width: 100%; max-height: 460px; background: #000; border-radius: 8px; }
