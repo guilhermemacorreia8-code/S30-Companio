@@ -48,7 +48,7 @@ window.MoonStudio = (function () {
   const PREFERRED = ['Tycho', 'Copérnico', 'Kepler', 'Aristarco', 'Platão', 'Clávio', 'Posidônio', 'Eratóstenes', 'Arquimedes', 'Gassendi'];
   const KIND_LABEL = { c: 'Cratera', o: 'Relevo', m: 'Mar', p: 'Pouso' };
 
-  let prefs = Object.assign({ format: '9:16', pace: 'normal', mode: 'tour', zoom: 55, read: 100, quality: 'insta' }, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
+  let prefs = Object.assign({ format: '9:16', pace: 'normal', mode: 'tour', zoom: 55, read: 100, quality: 'insta', spot: 60 }, (function () { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; } })());
   const savePrefs = () => { try { localStorage.setItem(STORE, JSON.stringify(prefs)); } catch (e) { /* sem storage */ } };
   let photoId = null;
   let picks = null; // Set de nomes escolhidos no tour
@@ -303,23 +303,38 @@ window.MoonStudio = (function () {
       ctx.globalAlpha = 1;
     }
 
-    // anel na formação durante a parada (se desenha aos poucos)
+    ctx.restore();
+
+    // destaque da formação: escurece o entorno em degradê e desenha o anel por cima
     if (seg.kind === 'hold' && seg.stop) {
       const sp = seg.stop; const f = sp.f;
-      const uu = clamp((t - seg.t0) / 0.7, 0, 1); const e = ease(uu);
-      const col = tour.mode === 'apollo' ? '255,155,138' : '255,226,170';
-      if (f.kind === 'p') {
-        const pulse = 0.5 + 0.5 * Math.sin((t - seg.t0) * 4.2);
-        ctx.strokeStyle = `rgba(${col},${0.9 * e})`; ctx.lineWidth = 3 * wpx * px;
-        ctx.beginPath(); ctx.arc(sp.a.x, sp.a.y, (22 + 10 * pulse) * wpx * px, 0, 6.2832); ctx.stroke();
-        ctx.fillStyle = `rgba(255,122,107,${e})`; ctx.beginPath(); ctx.arc(sp.a.x, sp.a.y, 7 * wpx * px, 0, 6.2832); ctx.fill();
-      } else if (f.kind !== 'm') {
-        const r = Math.max(((f.km / 2) / MOON_KM) * 2 * cur.R * 0.9, 16 * wpx * px);
-        ctx.strokeStyle = `rgba(${col},.95)`; ctx.lineWidth = 3 * wpx * px;
-        ctx.beginPath(); ctx.arc(sp.a.x, sp.a.y, r * 1.08, -Math.PI / 2, -Math.PI / 2 + 6.2832 * e); ctx.stroke();
+      const e = ease(clamp((t - seg.t0) / 0.8, 0, 1)) * clamp((seg.t1 - t) / 0.4, 0, 1); // entra no começo, sai no fim
+      const sx = (sp.a.x - cam.x) * cam.s + W / 2; const sy = (sp.a.y - cam.y) * cam.s + H / 2;
+      const col = tour.mode === 'apollo' ? '255,140,120' : '255,226,150';
+      const pulse = 0.5 + 0.5 * Math.sin((t - seg.t0) * 4.2);
+      let rs = 0; // raio do anel na tela
+      if (f.kind === 'p') rs = (26 + 8 * pulse) * wpx;
+      else if (f.kind !== 'm') rs = Math.max(((f.km / 2) / MOON_KM) * 2 * cur.R * 0.9 * cam.s * 1.08, 24 * wpx);
+      const strength = (prefs.spot / 100) * 0.72;
+      if (strength > 0 && rs > 0) {
+        const inner = rs * 2.2 + 30 * wpx; const outer = inner + Math.min(W, H) * 0.55;
+        const g = ctx.createRadialGradient(sx, sy, inner, sx, sy, outer);
+        g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${(strength * e).toFixed(3)})`);
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      }
+      if (rs > 0 && e > 0.01) {
+        const prog = ease(clamp((t - seg.t0) / 0.7, 0, 1));
+        const a0 = -Math.PI / 2; const a1 = a0 + 6.2832 * prog;
+        ctx.save(); ctx.lineCap = 'round';
+        ctx.strokeStyle = `rgba(0,0,0,${(0.7 * e).toFixed(3)})`; ctx.lineWidth = 8 * wpx; // contorno escuro: separa do relevo claro
+        ctx.beginPath(); ctx.arc(sx, sy, rs, a0, a1); ctx.stroke();
+        ctx.shadowColor = `rgba(${col},.95)`; ctx.shadowBlur = 16 * wpx;
+        ctx.strokeStyle = `rgba(${col},${e.toFixed(3)})`; ctx.lineWidth = 4 * wpx;
+        ctx.beginPath(); ctx.arc(sx, sy, rs, a0, a1); ctx.stroke();
+        if (f.kind === 'p') { ctx.fillStyle = `rgba(255,122,107,${e.toFixed(3)})`; ctx.beginPath(); ctx.arc(sx, sy, 7 * wpx, 0, 6.2832); ctx.fill(); }
+        ctx.restore();
       }
     }
-    ctx.restore();
 
     // textos
     if (seg.caption === 'stop') {
@@ -420,6 +435,10 @@ window.MoonStudio = (function () {
               <label class="fs-slider">
                 <span class="fs-slider__head"><span>Aproximação máxima</span><output id="ms-out-zoom">${prefs.zoom}%</output></span>
                 <input type="range" min="0" max="100" step="1" value="${prefs.zoom}" id="ms-zoom" />
+              </label>
+              <label class="fs-slider">
+                <span class="fs-slider__head"><span>Destaque da formação (escurece o entorno)</span><output id="ms-out-spot">${prefs.spot}%</output></span>
+                <input type="range" min="0" max="100" step="5" value="${prefs.spot}" id="ms-spot" />
               </label>
               <label class="fs-slider">
                 <span class="fs-slider__head"><span>Tempo de leitura dos textos</span><output id="ms-out-read">${prefs.read}%</output></span>
@@ -585,6 +604,7 @@ window.MoonStudio = (function () {
       rebuild();
     }));
     $('#ms-read').addEventListener('input', (e) => { prefs.read = Number(e.target.value); $('#ms-out-read').textContent = prefs.read + '%'; savePrefs(); rebuild(true); });
+    $('#ms-spot').addEventListener('input', (e) => { prefs.spot = Number(e.target.value); $('#ms-out-spot').textContent = prefs.spot + '%'; savePrefs(); });
     $('#ms-zoom').addEventListener('input', (e) => { prefs.zoom = Number(e.target.value); $('#ms-out-zoom').textContent = prefs.zoom + '%'; savePrefs(); rebuild(true); });
 
     $('#fs-play').addEventListener('click', () => { playing = !playing; $('#fs-play').textContent = playing ? '❚❚' : '▶'; if (playing && tour && t >= tour.total) t = 0; });
