@@ -157,7 +157,7 @@ window.MoonStudio = (function () {
       const regionKm = f.kind === 'p' ? 500 : Math.max(f.km, 150);
       const px = (regionKm / MOON_KM) * 2 * R;
       const s = clamp((base * 0.45) / px, s0 * 1.6, smax);
-      return { a, f, i, s, cam: { x: a.x, y: a.y + (YF - 0.5) * H / s, s } };
+      return { a, f, i, s, cam: { x: a.x, y: a.y + (0.5 - YF) * H / s, s } };
     });
 
     const words = (c) => [c.kicker, c.title].concat(c.lines || []).join(' ').split(/\s+/).filter(Boolean).length;
